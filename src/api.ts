@@ -9,10 +9,15 @@ import type {
   Session,
   StrategyAnalysisResponse,
   StrategyFiveAnalysisResponse,
+  StrategyFiveV03AnalysisResponse,
+  StrategyFiveV04AnalysisResponse,
+  StrategyFiveV05AnalysisResponse,
+  StrategyFiveV06AnalysisResponse,
   StrategyFourAnalysisResponse,
   StrategyThreeAnalysisResponse,
   StrategyThreeV02AnalysisResponse,
   StrategyThreeV03AnalysisResponse,
+  StrategyThreeV04AnalysisResponse,
   StrategyTradeRecordsResponse,
   StrategyTwoAnalysisResponse,
   VolatilityResponse,
@@ -158,6 +163,15 @@ export function fetchStrategyThreeV03Analysis(
   )
 }
 
+export function fetchStrategyThreeV04Analysis(
+  signal?: AbortSignal,
+): Promise<StrategyThreeV04AnalysisResponse> {
+  return request<StrategyThreeV04AnalysisResponse>(
+    '/api/strategy-analysis/strategy-3-v04',
+    signal,
+  )
+}
+
 export function fetchStrategyFourAnalysis(
   signal?: AbortSignal,
 ): Promise<StrategyFourAnalysisResponse> {
@@ -172,6 +186,42 @@ export function fetchStrategyFiveAnalysis(
 ): Promise<StrategyFiveAnalysisResponse> {
   return request<StrategyFiveAnalysisResponse>(
     '/api/strategy-analysis/strategy-5',
+    signal,
+  )
+}
+
+export function fetchStrategyFiveV03Analysis(
+  signal?: AbortSignal,
+): Promise<StrategyFiveV03AnalysisResponse> {
+  return request<StrategyFiveV03AnalysisResponse>(
+    '/api/strategy-analysis/strategy-5-v03',
+    signal,
+  )
+}
+
+export function fetchStrategyFiveV04Analysis(
+  signal?: AbortSignal,
+): Promise<StrategyFiveV04AnalysisResponse> {
+  return request<StrategyFiveV04AnalysisResponse>(
+    '/api/strategy-analysis/strategy-5-v04',
+    signal,
+  )
+}
+
+export function fetchStrategyFiveV05Analysis(
+  signal?: AbortSignal,
+): Promise<StrategyFiveV05AnalysisResponse> {
+  return request<StrategyFiveV05AnalysisResponse>(
+    '/api/strategy-analysis/strategy-5-v05',
+    signal,
+  )
+}
+
+export function fetchStrategyFiveV06Analysis(
+  signal?: AbortSignal,
+): Promise<StrategyFiveV06AnalysisResponse> {
+  return request<StrategyFiveV06AnalysisResponse>(
+    '/api/strategy-analysis/strategy-5-v06',
     signal,
   )
 }

@@ -1511,7 +1511,9 @@ select:focus {
 
 .strategy-trade-summary {
   display: grid;
-  grid-template-columns: minmax(220px, 1.5fr) repeat(2, minmax(150px, 1fr));
+  grid-template-columns:
+    minmax(220px, 1.5fr)
+    repeat(3, minmax(130px, 1fr));
   margin-bottom: 14px;
   border: 1px solid rgba(118, 141, 180, 0.12);
   border-radius: 10px;
@@ -1562,13 +1564,33 @@ select:focus {
 }
 
 .strategy-version-shortcuts button {
+  display: grid;
+  min-width: 112px;
+  gap: 2px;
   padding: 6px 9px;
   border: 1px solid rgba(118, 141, 180, 0.16);
   border-radius: 7px;
   color: #77879e;
   background: rgba(6, 14, 26, 0.45);
   font-size: 9px;
+  text-align: left;
   cursor: pointer;
+}
+
+.strategy-version-shortcuts button span {
+  font-size: 9px;
+}
+
+.strategy-version-shortcuts button strong {
+  font-size: 10px;
+}
+
+.strategy-trade-inspector .pnl-positive {
+  color: #6ce4d2;
+}
+
+.strategy-trade-inspector .pnl-negative {
+  color: #72aaff;
 }
 
 .strategy-version-shortcuts button:hover,
@@ -1672,6 +1694,60 @@ select:focus {
 .strategy-trade-chart-title strong {
   color: #dce5f0;
   font-size: 13px;
+}
+
+.strategy-chart-levels {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(118, 141, 180, 0.12);
+  border-radius: 9px;
+  background: rgba(8, 18, 33, 0.82);
+}
+
+.strategy-entry-premium,
+.strategy-chart-branch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.strategy-entry-premium {
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(118, 141, 180, 0.1);
+}
+
+.strategy-entry-premium strong {
+  color: #f8fafc;
+}
+
+.strategy-chart-levels strong {
+  color: #dce5f0;
+  font-size: 10px;
+}
+
+.strategy-entry-premium span,
+.strategy-chart-branch span {
+  color: #718198;
+  font-size: 9px;
+}
+
+.strategy-chart-level-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.strategy-chart-level-chips span {
+  flex: 0 0 auto;
+  padding: 4px 7px;
+  border: 1px solid;
+  border-radius: 999px;
+  background: rgba(12, 20, 36, 0.92);
+  font-size: 8px;
 }
 
 .strategy-trade-tape {
@@ -2196,6 +2272,13 @@ select:focus {
   .selected-trade-detail {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .strategy-entry-premium,
+  .strategy-chart-branch {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
   }
 
   .strategy-change {

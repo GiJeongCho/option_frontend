@@ -6,8 +6,10 @@ import {
   createSeriesMarkers,
   CrosshairMode,
   HistogramSeries,
+  LineStyle,
   LineSeries,
   type SeriesMarker,
+  type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
 import type { OptionBar } from '../types'
@@ -20,6 +22,24 @@ const MA_CONFIG = {
 
 export type MaPeriod = keyof typeof MA_CONFIG
 
+const KST_TIME_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+function kstTimeLabel(time: Time) {
+  if (typeof time === 'number') {
+    return KST_TIME_FORMATTER.format(new Date(time * 1000))
+  }
+  if (typeof time === 'string') return time
+  return `${String(time.month).padStart(2, '0')}-${String(time.day).padStart(
+    2,
+    '0',
+  )}`
+}
+
 export interface OptionChartMarker {
   id: string
   time: number
@@ -27,10 +47,18 @@ export interface OptionChartMarker {
   text: string
 }
 
+export interface OptionChartPriceLine {
+  price: number
+  color: string
+  title: string
+  lineStyle?: LineStyle
+}
+
 interface OptionChartProps {
   bars: OptionBar[]
   enabledMas: Set<MaPeriod>
   markers?: OptionChartMarker[]
+  priceLines?: OptionChartPriceLine[]
   onMarkerClick?: (markerId: string) => void
 }
 
@@ -48,6 +76,7 @@ export function OptionChart({
   bars,
   enabledMas,
   markers = [],
+  priceLines = [],
   onMarkerClick,
 }: OptionChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -78,6 +107,7 @@ export function OptionChart({
         secondsVisible: false,
         rightOffset: 5,
         barSpacing: 7,
+        tickMarkFormatter: (time: Time) => kstTimeLabel(time),
       },
       crosshair: {
         mode: CrosshairMode.Normal,
@@ -93,6 +123,7 @@ export function OptionChart({
       localization: {
         locale: 'ko-KR',
         priceFormatter: (price: number) => price.toFixed(2),
+        timeFormatter: (time: Time) => kstTimeLabel(time),
       },
     })
 
@@ -114,6 +145,16 @@ export function OptionChart({
         close: bar.close,
       })),
     )
+    for (const line of priceLines) {
+      candleSeries.createPriceLine({
+        price: line.price,
+        color: line.color,
+        lineWidth: 1,
+        lineStyle: line.lineStyle ?? LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: line.title,
+      })
+    }
 
     const volumeSeries = chart.addSeries(HistogramSeries, {
       priceScaleId: 'volume',
@@ -185,7 +226,7 @@ export function OptionChart({
       observer.disconnect()
       chart.remove()
     }
-  }, [bars, enabledMas, markers, onMarkerClick])
+  }, [bars, enabledMas, markers, priceLines, onMarkerClick])
 
   return <div className="chart-host option-chart" ref={containerRef} />
 }

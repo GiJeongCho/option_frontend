@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   fetchStrategyFiveAnalysis,
+  fetchStrategyFiveV03Analysis,
+  fetchStrategyFiveV04Analysis,
+  fetchStrategyFiveV05Analysis,
+  fetchStrategyFiveV06Analysis,
   fetchStrategyFourAnalysis,
   fetchStrategyOneAnalysis,
   fetchStrategyThreeAnalysis,
   fetchStrategyThreeV02Analysis,
   fetchStrategyThreeV03Analysis,
+  fetchStrategyThreeV04Analysis,
   fetchStrategyTwoAnalysis,
   fetchStrategyTwoV02Analysis,
   fetchStrategyTwoV03Analysis,
@@ -13,11 +18,16 @@ import {
 import type {
   StrategyAnalysisResponse,
   StrategyFiveAnalysisResponse,
+  StrategyFiveV03AnalysisResponse,
+  StrategyFiveV04AnalysisResponse,
+  StrategyFiveV05AnalysisResponse,
+  StrategyFiveV06AnalysisResponse,
   StrategyFourAnalysisResponse,
   StrategyLossGroup,
   StrategyThreeAnalysisResponse,
   StrategyThreeV02AnalysisResponse,
   StrategyThreeV03AnalysisResponse,
+  StrategyThreeV04AnalysisResponse,
   StrategyTwoAnalysisResponse,
 } from '../types'
 import { BacktestEquityChart } from './BacktestEquityChart'
@@ -41,7 +51,17 @@ const EXIT_LABELS: Record<string, string> = {
   NO_1_5X_30M: '30분 1.5배 미확인',
   TARGET_2X_HALF: '2배 절반',
   TARGET_5X_HALF_REMAINDER: '5배 잔량 절반',
-  TARGET_10X_ALL: '10배 잔량 전량',
+  TARGET_10X_ALL: '10배 전량',
+  DAILY_LOSS_STOP: '평가손실 200만원 손절',
+  P0_FAILURE_STOP: '최초 기준가 이탈',
+  P0_TARGET_2X: '최초 기준가 2배',
+  EXPECTED_PEAK_3_9076X_ALL: '기대 최고배수 3.9076배',
+  TARGET_1_5X_10PCT: '1.5배 누적 10%',
+  TARGET_2X_CUMULATIVE_30PCT: '2배 누적 30%',
+  TARGET_5X_CUMULATIVE_60PCT: '5배 누적 60%',
+  DECAY_HALF_STOP: '하락 중간선 절반',
+  DECAY_FINAL_STOP: '0.03·0.04 잔량',
+  NO_1_5X_09_30_EXIT: '09:30 1.5배 미확인',
   UNFILLED_ZERO_VALUE: '미체결 잔량 0원',
   TIME: '시간청산',
 }
@@ -146,10 +166,20 @@ export function StrategyAnalysisPage() {
     useState<StrategyThreeV02AnalysisResponse | null>(null)
   const [strategyThreeImproved, setStrategyThreeImproved] =
     useState<StrategyThreeV03AnalysisResponse | null>(null)
+  const [strategyThreeAveraging, setStrategyThreeAveraging] =
+    useState<StrategyThreeV04AnalysisResponse | null>(null)
   const [strategyFour, setStrategyFour] =
     useState<StrategyFourAnalysisResponse | null>(null)
   const [strategyFive, setStrategyFive] =
     useState<StrategyFiveAnalysisResponse | null>(null)
+  const [strategyFiveV03, setStrategyFiveV03] =
+    useState<StrategyFiveV03AnalysisResponse | null>(null)
+  const [strategyFiveV04, setStrategyFiveV04] =
+    useState<StrategyFiveV04AnalysisResponse | null>(null)
+  const [strategyFiveV05, setStrategyFiveV05] =
+    useState<StrategyFiveV05AnalysisResponse | null>(null)
+  const [strategyFiveV06, setStrategyFiveV06] =
+    useState<StrategyFiveV06AnalysisResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [tradeSelection, setTradeSelection] =
@@ -181,8 +211,22 @@ export function StrategyAnalysisPage() {
         inspectLossDate('S3-v0.2', date),
       strategyThreeImproved: (date: string) =>
         inspectLossDate('S3-v0.3', date),
+      strategyThreeAveraging: (date: string) =>
+        inspectLossDate('S3-v0.4', date),
       strategyFour: (date: string) => inspectLossDate('S4-v0.2', date),
       strategyFive: (date: string) => inspectLossDate('S5-v0.2', date),
+      strategyFiveV03Early: (date: string) =>
+        inspectLossDate('S5-v0.3-EARLY', date),
+      strategyFiveV03Late: (date: string) =>
+        inspectLossDate('S5-v0.3-LATE', date),
+      strategyFiveV04Ev: (date: string) =>
+        inspectLossDate('S5-v0.4-EV', date),
+      strategyFiveV04Staged: (date: string) =>
+        inspectLossDate('S5-v0.4-STAGED', date),
+      strategyFiveV05: (date: string) =>
+        inspectLossDate('S5-v0.5', date),
+      strategyFiveV06: (date: string) =>
+        inspectLossDate('S5-v0.6-10X', date),
     }),
     [inspectLossDate],
   )
@@ -198,8 +242,13 @@ export function StrategyAnalysisPage() {
       fetchStrategyThreeAnalysis(controller.signal),
       fetchStrategyThreeV02Analysis(controller.signal),
       fetchStrategyThreeV03Analysis(controller.signal),
+      fetchStrategyThreeV04Analysis(controller.signal),
       fetchStrategyFourAnalysis(controller.signal),
       fetchStrategyFiveAnalysis(controller.signal),
+      fetchStrategyFiveV03Analysis(controller.signal),
+      fetchStrategyFiveV04Analysis(controller.signal),
+      fetchStrategyFiveV05Analysis(controller.signal),
+      fetchStrategyFiveV06Analysis(controller.signal),
     ])
       .then(
         ([
@@ -210,8 +259,13 @@ export function StrategyAnalysisPage() {
           strategyThreeResponse,
           strategyThreeDoubleResponse,
           strategyThreeImprovedResponse,
+          strategyThreeAveragingResponse,
           strategyFourResponse,
           strategyFiveResponse,
+          strategyFiveV03Response,
+          strategyFiveV04Response,
+          strategyFiveV05Response,
+          strategyFiveV06Response,
         ]) => {
           if (active) {
             setData(strategyOneResponse)
@@ -221,8 +275,13 @@ export function StrategyAnalysisPage() {
             setStrategyThree(strategyThreeResponse)
             setStrategyThreeDouble(strategyThreeDoubleResponse)
             setStrategyThreeImproved(strategyThreeImprovedResponse)
+            setStrategyThreeAveraging(strategyThreeAveragingResponse)
             setStrategyFour(strategyFourResponse)
             setStrategyFive(strategyFiveResponse)
+            setStrategyFiveV03(strategyFiveV03Response)
+            setStrategyFiveV04(strategyFiveV04Response)
+            setStrategyFiveV05(strategyFiveV05Response)
+            setStrategyFiveV06(strategyFiveV06Response)
           }
         },
       )
@@ -286,8 +345,13 @@ export function StrategyAnalysisPage() {
     !strategyThree ||
     !strategyThreeDouble ||
     !strategyThreeImproved ||
+    !strategyThreeAveraging ||
     !strategyFour ||
-    !strategyFive
+    !strategyFive ||
+    !strategyFiveV03 ||
+    !strategyFiveV04 ||
+    !strategyFiveV05 ||
+    !strategyFiveV06
   ) {
     return (
       <div className="analysis-error">
@@ -328,14 +392,37 @@ export function StrategyAnalysisPage() {
   const s5Unconfirmed = strategyFive.analysis.byConfirmation.find(
     (row) => row.group === 'False',
   )
+  const s5V03Early = strategyFiveV03.portfolios.early
+  const s5V03Late = strategyFiveV03.portfolios.late
+  const s5V04Ev = strategyFiveV04.portfolios.ev
+  const s5V04Staged = strategyFiveV04.portfolios.staged
+  const s5V04StagedConfirmed =
+    s5V04Staged.positionExpectation.find(
+      (row) => row.group === 'EARLY_CONFIRMED',
+    )
+  const s5V04StagedFailed = s5V04Staged.positionExpectation.find(
+    (row) => row.group === 'EARLY_FAILED',
+  )
+  const s5V04StagedLate = s5V04Staged.positionExpectation.find(
+    (row) => row.group === 'LATE_REENTRY',
+  )
+  const s5V05Confirmed = strategyFiveV05.positionExpectation.find(
+    (row) => row.group === 'EARLY_CONFIRMED',
+  )
+  const s5V05Failed = strategyFiveV05.positionExpectation.find(
+    (row) => row.group === 'EARLY_FAILED',
+  )
+  const s5V06Confirmed = strategyFiveV06.positionExpectation.find(
+    (row) => row.group === 'EARLY_CONFIRMED',
+  )
   return (
     <div className="strategy-analysis-page">
       <section className="analysis-hero">
         <div>
           <span className="card-kicker">STRATEGY RESEARCH LAB</span>
-          <h2>S5 PPT 오전 모멘텀 경로 검증</h2>
+          <h2>S5 오전 1.5배·09:10 바스켓 경로 검증</h2>
           <p>
-            LSMA·MA·VIX 없이 PPT의 30분 1.5배와 2·5·10배 경로만 검증
+            PPT 주장부터 선매수·09:30 청산·무재진입까지 분리 검증
           </p>
         </div>
         <div className="analysis-audit">
@@ -348,8 +435,13 @@ export function StrategyAnalysisPage() {
               strategyThree.audit.passed &&
               strategyThreeDouble.audit.passed &&
               strategyThreeImproved.audit.passed &&
+              strategyThreeAveraging.audit.passed &&
               strategyFour.audit.passed &&
-              strategyFive.audit.passed
+              strategyFive.audit.passed &&
+              strategyFiveV03.audit.passed &&
+              strategyFiveV04.audit.passed &&
+              strategyFiveV05.audit.passed &&
+              strategyFiveV06.audit.passed
                 ? 'passed'
                 : ''
             }
@@ -363,8 +455,13 @@ export function StrategyAnalysisPage() {
               strategyThree.audit.passed &&
               strategyThreeDouble.audit.passed &&
               strategyThreeImproved.audit.passed &&
+              strategyThreeAveraging.audit.passed &&
               strategyFour.audit.passed &&
-              strategyFive.audit.passed
+              strategyFive.audit.passed &&
+              strategyFiveV03.audit.passed &&
+              strategyFiveV04.audit.passed &&
+              strategyFiveV05.audit.passed &&
+              strategyFiveV06.audit.passed
                 ? 'S1~S5 현금·수량 감사 통과'
                 : '감사 확인 필요'}
             </strong>
@@ -1049,6 +1146,182 @@ export function StrategyAnalysisPage() {
       </section>
 
       <div className="analysis-divider">
+        <span>{strategyThreeAveraging.strategyVersion}</span>
+        저점 갱신 4분할·하루 평가손실 200만원 제한
+      </div>
+
+      <section className="strategy-comparison">
+        <article className="strategy-result gain-card">
+          <span>{strategyThree.strategyVersion} · 부모 전략</span>
+          <h3>첫 신호 최대 500만원 단일진입</h3>
+          <strong>{money(strategyThree.summary.totalPnl, true)}</strong>
+          <dl>
+            <div>
+              <dt>최대 낙폭</dt>
+              <dd>{money(strategyThree.summary.maxDrawdown)}</dd>
+            </div>
+            <div>
+              <dt>후반</dt>
+              <dd>{money(strategyThree.validation.totalPnl, true)}</dd>
+            </div>
+          </dl>
+        </article>
+        <div className="strategy-change">
+          <strong>S3-v0.4 변경</strong>
+          <span>500만원 계획예산을 125만원씩 최대 4회 배분</span>
+          <span>직전 매수 저점을 0.01 하향 갱신할 때 다음 봉 매수</span>
+          <span>누적 평가손실 200만원이면 다음 실제 봉 전량손절</span>
+          <span>가중평균가 2배 전량 또는 15:15 시간청산</span>
+        </div>
+        <article className="strategy-result gain-card">
+          <span>{strategyThreeAveraging.strategyVersion} · 개발 구간 선택</span>
+          <h3>저점 갱신 분할매수</h3>
+          <strong>
+            {money(strategyThreeAveraging.summary.totalPnl, true)}
+          </strong>
+          <dl>
+            <div>
+              <dt>v0.1 대비</dt>
+              <dd>
+                {money(
+                  strategyThreeAveraging.comparisonToParent
+                    .total_pnl_difference,
+                  true,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>후반</dt>
+              <dd>
+                {money(strategyThreeAveraging.validation.totalPnl, true)}
+              </dd>
+            </div>
+          </dl>
+        </article>
+      </section>
+
+      <section className="analysis-summary">
+        <div className="positive">
+          <small>S3-v0.4 누적 순손익</small>
+          <strong>
+            {money(strategyThreeAveraging.summary.totalPnl, true)}
+          </strong>
+          <span>종료 {money(strategyThreeAveraging.summary.endingCash)}</span>
+        </div>
+        <div>
+          <small>수익/손실일 · 승률</small>
+          <strong>
+            {strategyThreeAveraging.summary.profitableDays}/
+            {strategyThreeAveraging.summary.losingDays} ·{' '}
+            {winRate(
+              strategyThreeAveraging.summary.profitableDays,
+              strategyThreeAveraging.summary.tradeDays,
+            )}
+          </strong>
+          <span>거래 {strategyThreeAveraging.summary.tradeDays}일</span>
+        </div>
+        <div>
+          <small>실제 평균 투입액</small>
+          <strong>
+            {money(strategyThreeAveraging.summary.averageBuyPrincipal)}
+          </strong>
+          <span>
+            계획 대비{' '}
+            {percent(strategyThreeAveraging.summary.averageDeploymentPct)}
+          </span>
+        </div>
+        <div>
+          <small>1·2·3·4단계 진입</small>
+          <strong>
+            {strategyThreeAveraging.summary.oneStageDays}/
+            {strategyThreeAveraging.summary.twoStageDays}/
+            {strategyThreeAveraging.summary.threeStageDays}/
+            {strategyThreeAveraging.summary.fourStageDays}일
+          </strong>
+          <span>
+            95% 이상 투입{' '}
+            {strategyThreeAveraging.summary.fullyDeployedDays}일
+          </span>
+        </div>
+        <div>
+          <small>손절·2배 청산</small>
+          <strong>
+            {strategyThreeAveraging.summary.stopExitDays}/
+            {strategyThreeAveraging.summary.targetExitDays}일
+          </strong>
+          <span>손절 한도 200만원</span>
+        </div>
+        <div>
+          <small>최대 낙폭</small>
+          <strong>
+            {money(strategyThreeAveraging.summary.maxDrawdown)}
+          </strong>
+          <span>
+            최고 5일 제외{' '}
+            {money(
+              strategyThreeAveraging.summary.pnlExcludingBest5Days,
+              true,
+            )}
+          </span>
+        </div>
+      </section>
+
+      <section className="finding-strip">
+        <article>
+          <small>개발·후반 순손익</small>
+          <strong>
+            {money(strategyThreeAveraging.development.totalPnl, true)} /{' '}
+            {money(strategyThreeAveraging.validation.totalPnl, true)}
+          </strong>
+          <span>후반은 후보 선택에 사용하지 않음</span>
+        </article>
+        <article>
+          <small>S3-v0.1 대비</small>
+          <strong>
+            {money(
+              strategyThreeAveraging.comparisonToParent
+                .total_pnl_difference,
+              true,
+            )}
+          </strong>
+          <span>
+            후반 차이{' '}
+            {money(
+              strategyThreeAveraging.comparisonToParent
+                .validation_pnl_difference,
+              true,
+            )}
+          </span>
+        </article>
+        <article>
+          <small>후반 최고 3일 제외</small>
+          <strong>
+            {money(
+              strategyThreeAveraging.validation.pnlExcludingBest3Days,
+              true,
+            )}
+          </strong>
+          <span>양수 후반 손익도 극단 수익일 의존</span>
+        </article>
+      </section>
+
+      <section className="analysis-equity">
+        <div className="analysis-section-header">
+          <div>
+            <h3>S3-v0.4 계좌곡선</h3>
+            <p>
+              파란 손실 막대를 클릭하면 저점별 BUY와 손절·청산 SELL을
+              확인합니다.
+            </p>
+          </div>
+        </div>
+        <BacktestEquityChart
+          daily={strategyThreeAveraging.daily}
+          onLossDayClick={lossDayHandlers.strategyThreeAveraging}
+        />
+      </section>
+
+      <div className="analysis-divider">
         <span>{strategyFour.strategyVersion}</span>
         코스피200 선물 주봉 LSMA·옵션 방향 정렬
       </div>
@@ -1444,6 +1717,761 @@ export function StrategyAnalysisPage() {
         <BacktestEquityChart
           daily={strategyFive.daily}
           onLossDayClick={lossDayHandlers.strategyFive}
+        />
+      </section>
+
+      <div className="analysis-divider">
+        <span>{strategyFiveV03.strategyVersion}</span>
+        오전 미확인 계약의 지연 1.5배 재돌파를 독립 재선별
+      </div>
+
+      <section className="finding-strip s3-finding-strip">
+        <article>
+          <small>조기 확인 후 2배</small>
+          <strong>
+            {strategyFiveV03.eventStudy.early.reached2x}/
+            {strategyFiveV03.eventStudy.early.count}
+          </strong>
+          <span>
+            {percent(strategyFiveV03.eventStudy.early.reached2xPct)} ·
+            09:30까지 1.5배 확인
+          </span>
+        </article>
+        <article>
+          <small>조기 미확인 후 0.03</small>
+          <strong>
+            {strategyFiveV03.eventStudy.earlyUnconfirmed.reached003}/
+            {strategyFiveV03.eventStudy.earlyUnconfirmed.count}
+          </strong>
+          <span>
+            {percent(
+              strategyFiveV03.eventStudy.earlyUnconfirmed.reached003Pct,
+            )}{' '}
+            · 생존 계약만 고르지 않은 전체 분모
+          </span>
+        </article>
+        <article>
+          <small>지연 확인 후 2배·10배</small>
+          <strong>
+            {strategyFiveV03.eventStudy.late.reached2x}/
+            {strategyFiveV03.eventStudy.late.reached10x}건
+          </strong>
+          <span>
+            {percent(strategyFiveV03.eventStudy.late.reached2xPct)} /{' '}
+            {percent(strategyFiveV03.eventStudy.late.reached10xPct)} ·
+            지연 확인 186건 기준
+          </span>
+        </article>
+      </section>
+
+      <section className="strategy-comparison">
+        <article
+          className={`strategy-result ${
+            s5V03Early.summary.totalPnl >= 0
+              ? 'gain-card'
+              : 'loss-card'
+          }`}
+        >
+          <span>{s5V03Early.strategyVersion}</span>
+          <h3>09:30 이전 조기 확인</h3>
+          <strong>{money(s5V03Early.summary.totalPnl, true)}</strong>
+          <dl>
+            <div>
+              <dt>승률</dt>
+              <dd>
+                {winRate(
+                  s5V03Early.summary.profitableDays,
+                  s5V03Early.summary.tradeDays,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>최대 낙폭</dt>
+              <dd>{money(s5V03Early.summary.maxDrawdown)}</dd>
+            </div>
+          </dl>
+        </article>
+        <div className="strategy-change">
+          <strong>동일 조건 독립 비교</strong>
+          <span>각 분기마다 별도 8,000만원 계좌로 실행</span>
+          <span>각각 하루 최대 신규매수 500만원</span>
+          <span>확인 완료 후 다음 실제 거래봉에서만 매수</span>
+          <span>P0 종가 이탈 손절·2×P0 종가 목표를 공통 적용</span>
+          <span>두 계좌의 원금과 손익은 서로 합산하지 않음</span>
+        </div>
+        <article
+          className={`strategy-result ${
+            s5V03Late.summary.totalPnl >= 0
+              ? 'gain-card'
+              : 'loss-card'
+          }`}
+        >
+          <span>{s5V03Late.strategyVersion}</span>
+          <h3>09:31 이후 지연 재선별</h3>
+          <strong>{money(s5V03Late.summary.totalPnl, true)}</strong>
+          <dl>
+            <div>
+              <dt>승률</dt>
+              <dd>
+                {winRate(
+                  s5V03Late.summary.profitableDays,
+                  s5V03Late.summary.tradeDays,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>최대 낙폭</dt>
+              <dd>{money(s5V03Late.summary.maxDrawdown)}</dd>
+            </div>
+          </dl>
+        </article>
+      </section>
+
+      <section className="analysis-summary">
+        <div className="positive">
+          <small>지연 재선별 누적 순손익</small>
+          <strong>{money(s5V03Late.summary.totalPnl, true)}</strong>
+          <span>종료 {money(s5V03Late.summary.endingCash)}</span>
+        </div>
+        <div>
+          <small>지연 수익/손실/보합 · 승률</small>
+          <strong>
+            {s5V03Late.summary.profitableDays}/
+            {s5V03Late.summary.losingDays}/
+            {s5V03Late.summary.breakEvenDays} ·{' '}
+            {winRate(
+              s5V03Late.summary.profitableDays,
+              s5V03Late.summary.tradeDays,
+            )}
+          </strong>
+          <span>
+            신호 {s5V03Late.summary.signalDays}일 · 실제 체결{' '}
+            {s5V03Late.summary.tradeDays}일
+          </span>
+        </div>
+        <div>
+          <small>지연 PF · 최대 낙폭</small>
+          <strong>
+            {s5V03Late.summary.profitFactor.toFixed(2)} ·{' '}
+            {money(s5V03Late.summary.maxDrawdown)}
+          </strong>
+          <span>
+            조기 대비 순손익{' '}
+            {money(
+              strategyFiveV03.branchComparison.lateMinusEarlyTotalPnl,
+              true,
+            )}
+          </span>
+        </div>
+        <div>
+          <small>지연 최고 3일·5일 제외</small>
+          <strong>
+            {money(s5V03Late.summary.pnlExcludingBest3Days, true)} /{' '}
+            {money(s5V03Late.summary.pnlExcludingBest5Days, true)}
+          </strong>
+          <span>극단 수익일을 제거해도 모두 양수</span>
+        </div>
+        <div>
+          <small>지연 실제 진입가 / P0</small>
+          <strong>
+            {s5V03Late.analysis.entryExecution.averageEntryToP0Multiple.toFixed(
+              3,
+            )}
+            배
+          </strong>
+          <span>
+            1.5배 확인선 대비 평균{' '}
+            {percent(
+              s5V03Late.analysis.entryExecution
+                .averagePremiumOver1_5xPct,
+            )}
+          </span>
+        </div>
+        <div>
+          <small>통계 해석 경계</small>
+          <strong>
+            10배 {strategyFiveV03.eventStudy.late.reached10x}/
+            {strategyFiveV03.eventStudy.late.count} ·{' '}
+            {percent(strategyFiveV03.eventStudy.late.reached10xPct)}
+          </strong>
+          <span>녹음의 80%는 전체 지연 확인 분모에서 재현되지 않음</span>
+        </div>
+      </section>
+
+      <section className="analysis-equity">
+        <div className="analysis-section-header">
+          <div>
+            <h3>S5-v0.3 조기 확인 계좌곡선</h3>
+            <p>
+              파란 손실 막대를 클릭하면 조기 분기의 실제 BUY·SELL
+              체결 위치를 확인합니다.
+            </p>
+          </div>
+        </div>
+        <BacktestEquityChart
+          daily={s5V03Early.daily}
+          onLossDayClick={lossDayHandlers.strategyFiveV03Early}
+        />
+      </section>
+
+      <section className="analysis-equity">
+        <div className="analysis-section-header">
+          <div>
+            <h3>S5-v0.3 지연 재선별 계좌곡선</h3>
+            <p>
+              09:30까지 미확인된 계약 중 09:31~14:30에 처음 1.5배를
+              확인한 계약만 다시 선택합니다.
+            </p>
+          </div>
+        </div>
+        <BacktestEquityChart
+          daily={s5V03Late.daily}
+          onLossDayClick={lossDayHandlers.strategyFiveV03Late}
+        />
+      </section>
+
+      <div className="analysis-divider">
+        <span>{strategyFiveV04.strategyVersion}</span>
+        09:10 실제 0.40~1.20 바스켓 선매수와 실패대금 재진입
+      </div>
+
+      <section className="finding-strip s3-finding-strip">
+        <article>
+          <small>PPT 성공군 최고배수 하단 기대값</small>
+          <strong>
+            {strategyFiveV04.expectation.conditionalEarlyPeakFloorMultiple.toFixed(
+              4,
+            )}
+            배
+          </strong>
+          <span>153·262·92·126건의 구간 하단 가중값</span>
+        </article>
+        <article>
+          <small>단일 목표 전량청산 보수 기대배수</small>
+          <strong>
+            10배 목표{' '}
+            {strategyFiveV04.expectation.allOrZeroTargets.target10x.toFixed(
+              3,
+            )}
+            배
+          </strong>
+          <span>1.5·2·5·10배 어느 목표도 1.0배를 넘지 못함</span>
+        </article>
+        <article>
+          <small>현 코드 규칙 재집계</small>
+          <strong>
+            {strategyFiveV04.rawValidation.eligible}/
+            {strategyFiveV04.rawValidation.orderedConfirmed}/
+            {strategyFiveV04.rawValidation.sameBarAmbiguous}/
+            {strategyFiveV04.rawValidation.orderedFailed}
+          </strong>
+          <span>
+            적격/성공/순서불명/실패 · 현 코드 결과일 뿐 확정 정답 아님
+          </span>
+        </article>
+      </section>
+
+      <section className="strategy-comparison">
+        <article
+          className={`strategy-result ${
+            s5V04Ev.summary.totalPnl >= 0 ? 'gain-card' : 'loss-card'
+          }`}
+        >
+          <span>{s5V04Ev.strategyVersion}</span>
+          <h3>3.9076배 기대값 목표</h3>
+          <strong>{money(s5V04Ev.summary.totalPnl, true)}</strong>
+          <dl>
+            <div>
+              <dt>승률</dt>
+              <dd>{percent(s5V04Ev.summary.winRatePct)}</dd>
+            </div>
+            <div>
+              <dt>후반 손익</dt>
+              <dd>{money(s5V04Ev.validation.totalPnl, true)}</dd>
+            </div>
+          </dl>
+        </article>
+        <div className="strategy-change">
+          <strong>09:10 공통 진입</strong>
+          <span>실제 다음 봉 시가도 0.40~1.20인 계약만 매수</span>
+          <span>0.1 프리미엄 구간별로 500만원 균등 배분</span>
+          <span>
+            정수·거래량 반영 실제 평균{' '}
+            {money(s5V04Staged.summary.averageInitialBuyPrincipal)}
+          </span>
+          <span>
+            진입 후 1.5배 확인 {s5V04Staged.summary.earlyConfirmedPositions}건
+            · 미확인 {s5V04Staged.summary.earlyFailedPositions}건
+          </span>
+          <span>09:30 미확인 잔량은 다음 실제 거래봉 전량청산</span>
+          <span>실패 포지션 순매도대금만 지연 1.5배 재진입</span>
+          <span>동시 투입원금은 항상 500만원 이하</span>
+        </div>
+        <article
+          className={`strategy-result ${
+            s5V04Staged.summary.totalPnl >= 0
+              ? 'gain-card'
+              : 'loss-card'
+          }`}
+        >
+          <span>{s5V04Staged.strategyVersion}</span>
+          <h3>1.5·2·5·10배 점진 청산</h3>
+          <strong>{money(s5V04Staged.summary.totalPnl, true)}</strong>
+          <dl>
+            <div>
+              <dt>승률</dt>
+              <dd>{percent(s5V04Staged.summary.winRatePct)}</dd>
+            </div>
+            <div>
+              <dt>후반 손익</dt>
+              <dd>{money(s5V04Staged.validation.totalPnl, true)}</dd>
+            </div>
+          </dl>
+        </article>
+      </section>
+
+      <section className="analysis-summary">
+        <div
+          className={
+            s5V04Staged.summary.totalPnl >= 0 ? 'positive' : 'negative'
+          }
+        >
+          <small>점진 청산 전체 순손익</small>
+          <strong>{money(s5V04Staged.summary.totalPnl, true)}</strong>
+          <span>종료 {money(s5V04Staged.summary.endingCash)}</span>
+        </div>
+        <div
+          className={
+            s5V04Staged.validation.totalPnl >= 0
+              ? 'positive'
+              : 'negative'
+          }
+        >
+          <small>후반 5~8월 손익</small>
+          <strong>{money(s5V04Staged.validation.totalPnl, true)}</strong>
+          <span>같은 PPT 전체기간을 본 뒤 만든 비독립 진단 구간</span>
+        </div>
+        <div
+          className={
+            (s5V04StagedLate?.expectedNetReturnPct ?? 0) >= 0
+              ? 'positive'
+              : 'negative'
+          }
+        >
+          <small>최고 5일 제외</small>
+          <strong>
+            {money(s5V04Staged.summary.pnlExcludingBest5Days, true)}
+          </strong>
+          <span>극단 수익일 의존성이 매우 큼</span>
+        </div>
+        <div>
+          <small>조기 확인 포지션 실제 기대수익</small>
+          <strong>
+            {percent(
+              s5V04StagedConfirmed?.expectedNetReturnPct ?? 0,
+            )}
+          </strong>
+          <span>
+            {s5V04StagedConfirmed?.count ?? 0}건 ·{' '}
+            {money(s5V04StagedConfirmed?.totalPnl ?? 0, true)}
+          </span>
+        </div>
+        <div className="negative">
+          <small>09:30 미확인 포지션 실제 기대수익</small>
+          <strong>
+            {percent(s5V04StagedFailed?.expectedNetReturnPct ?? 0)}
+          </strong>
+          <span>
+            {s5V04StagedFailed?.count ?? 0}건 ·{' '}
+            {money(s5V04StagedFailed?.totalPnl ?? 0, true)}
+          </span>
+        </div>
+        <div className="negative">
+          <small>실패대금 지연 재진입 기대수익</small>
+          <strong>
+            {percent(s5V04StagedLate?.expectedNetReturnPct ?? 0)}
+          </strong>
+          <span>
+            {s5V04StagedLate?.count ?? 0}건 ·{' '}
+            {money(s5V04StagedLate?.totalPnl ?? 0, true)}
+          </span>
+        </div>
+      </section>
+
+      <section className="finding-strip">
+        <article>
+          <small>점진 익절 비중</small>
+          <strong>10% → 20% → 30% → 40%</strong>
+          <span>1.5·2·5·10배에서 누적 10·30·60·100%</span>
+        </article>
+        <article>
+          <small>실패 중간 감축</small>
+          <strong>0.15/0.20에서 절반</strong>
+          <span>0.03/0.04 또는 09:30에 남은 수량 전량</span>
+        </article>
+        <article>
+          <small>판정</small>
+          <strong>기존 S5-v0.2 유지</strong>
+          <span>원자료 불일치·비독립 설계·극단일 의존으로 미승격</span>
+        </article>
+      </section>
+
+      <section className="analysis-equity">
+        <div className="analysis-section-header">
+          <div>
+            <h3>S5-v0.4 기대값 목표 계좌곡선</h3>
+            <p>
+              손실 막대를 클릭하면 바스켓 안에서 가장 손실이 큰 실제
+              BUY·SELL 캠페인을 표시합니다.
+            </p>
+          </div>
+        </div>
+        <BacktestEquityChart
+          daily={s5V04Ev.daily}
+          onLossDayClick={lossDayHandlers.strategyFiveV04Ev}
+        />
+      </section>
+
+      <section className="analysis-equity">
+        <div className="analysis-section-header">
+          <div>
+            <h3>S5-v0.4 점진 청산 계좌곡선</h3>
+            <p>
+              전체·후반 손익과 함께 최고 수익일 제외 성과를 확인해야
+              합니다.
+            </p>
+          </div>
+        </div>
+        <BacktestEquityChart
+          daily={s5V04Staged.daily}
+          onLossDayClick={lossDayHandlers.strategyFiveV04Staged}
+        />
+      </section>
+
+      <div className="analysis-divider">
+        <span>{strategyFiveV05.strategyVersion}</span>
+        09:30 미확인 전량청산 · 재진입 완전 제거
+      </div>
+
+      <section className="strategy-comparison">
+        <article className="strategy-result loss-card">
+          <span>{strategyFiveV05.strategyVersion}</span>
+          <h3>단순 무재진입</h3>
+          <strong>{money(strategyFiveV05.summary.totalPnl, true)}</strong>
+          <dl>
+            <div>
+              <dt>승률</dt>
+              <dd>{percent(strategyFiveV05.summary.winRatePct)}</dd>
+            </div>
+            <div>
+              <dt>후반 손익</dt>
+              <dd>{money(strategyFiveV05.validation.totalPnl, true)}</dd>
+            </div>
+          </dl>
+        </article>
+        <div className="strategy-change">
+          <strong>요청 규칙만 적용</strong>
+          <span>09:10 뒤 실제 0.40~1.20 바스켓 매수</span>
+          <span>0.1 구간별 최대 500만원 균등 배분</span>
+          <span>체결 후 09:29 완료봉까지 1.5×P0 확인</span>
+          <span>미확인 잔량은 09:30 시가에 전량청산</span>
+          <span>09:30 강제청산은 거래량 10% 제한 제외</span>
+          <span>확인 계약은 3.907583×P0 기대값 목표</span>
+          <span>실패대금·동일 계약 모두 재진입 없음</span>
+        </div>
+        <article className="strategy-result">
+          <span>S5-v0.4-EV 대비</span>
+          <h3>재진입 제거 효과</h3>
+          <strong>
+            {money(
+              strategyFiveV05.summary.totalPnl -
+                s5V04Ev.summary.totalPnl,
+              true,
+            )}
+          </strong>
+          <dl>
+            <div>
+              <dt>v0.4-EV</dt>
+              <dd>{money(s5V04Ev.summary.totalPnl, true)}</dd>
+            </div>
+            <div>
+              <dt>v0.5</dt>
+              <dd>{money(strategyFiveV05.summary.totalPnl, true)}</dd>
+            </div>
+          </dl>
+        </article>
+      </section>
+
+      <section className="analysis-summary">
+        <div className="negative">
+          <small>전체 순손익</small>
+          <strong>{money(strategyFiveV05.summary.totalPnl, true)}</strong>
+          <span>종료 {money(strategyFiveV05.summary.endingCash)}</span>
+        </div>
+        <div>
+          <small>수익 / 손실 / 승률</small>
+          <strong>
+            {strategyFiveV05.summary.profitableDays} /{' '}
+            {strategyFiveV05.summary.losingDays} ·{' '}
+            {percent(strategyFiveV05.summary.winRatePct)}
+          </strong>
+          <span>거래 {strategyFiveV05.summary.tradeDays}일</span>
+        </div>
+        <div
+          className={
+            strategyFiveV05.development.totalPnl >= 0
+              ? 'positive'
+              : 'negative'
+          }
+        >
+          <small>1~4월 손익</small>
+          <strong>
+            {money(strategyFiveV05.development.totalPnl, true)}
+          </strong>
+          <span>독립 검증이 아닌 진단 구간</span>
+        </div>
+        <div className="negative">
+          <small>5~8월 손익</small>
+          <strong>
+            {money(strategyFiveV05.validation.totalPnl, true)}
+          </strong>
+          <span>MDD {money(strategyFiveV05.summary.maxDrawdown)}</span>
+        </div>
+        <div className="positive">
+          <small>1.5배 확인 포지션 순수익률</small>
+          <strong>
+            {percent(s5V05Confirmed?.expectedNetReturnPct ?? 0)}
+          </strong>
+          <span>
+            {s5V05Confirmed?.count ?? 0}건 ·{' '}
+            {money(s5V05Confirmed?.totalPnl ?? 0, true)}
+          </span>
+        </div>
+        <div className="negative">
+          <small>09:30 미확인 포지션 순수익률</small>
+          <strong>{percent(s5V05Failed?.expectedNetReturnPct ?? 0)}</strong>
+          <span>
+            수익 {s5V05Failed?.profitableCount ?? 0}건 · 손실{' '}
+            {s5V05Failed?.losingCount ?? 0}건
+          </span>
+        </div>
+      </section>
+
+      <section className="finding-strip">
+        <article>
+          <small>09:30 정확시각 강제청산</small>
+          <strong>
+            {strategyFiveV05.forcedExit.fullFillPositions +
+              strategyFiveV05.forcedExit.noTradeZeroPositions}
+            건
+          </strong>
+          <span>
+            실제 체결 {strategyFiveV05.forcedExit.fullFillPositions}건 ·
+            무거래 0원 {strategyFiveV05.forcedExit.noTradeZeroPositions}건
+          </span>
+        </article>
+        <article>
+          <small>극단일 의존</small>
+          <strong>
+            최고 5일 제외{' '}
+            {money(strategyFiveV05.summary.pnlExcludingBest5Days, true)}
+          </strong>
+          <span>3.907583배는 사후 최고가 기반 기대값</span>
+        </article>
+        <article>
+          <small>판정</small>
+          <strong>단순형도 기각</strong>
+          <span>전체·후반 음수, 재진입 제거로 손익 악화</span>
+        </article>
+      </section>
+
+      <section className="analysis-equity">
+        <div className="analysis-section-header">
+          <div>
+            <h3>S5-v0.5 무재진입 계좌곡선</h3>
+            <p>
+              파란 손실 막대를 클릭하면 P0·1.5배·3.907583배선과
+              실제 BUY·SELL을 표시합니다.
+            </p>
+          </div>
+        </div>
+        <BacktestEquityChart
+          daily={strategyFiveV05.daily}
+          onLossDayClick={lossDayHandlers.strategyFiveV05}
+        />
+      </section>
+
+      <div className="analysis-divider">
+        <span>{strategyFiveV06.strategyVersion}</span>
+        1.5배 확인 계약 · 10배까지 전량 보유 로직 체크
+      </div>
+
+      <section className="strategy-comparison">
+        <article className="strategy-result">
+          <span>{strategyFiveV06.strategyVersion}</span>
+          <h3>10배 전량 보유</h3>
+          <strong>{money(strategyFiveV06.summary.totalPnl, true)}</strong>
+          <dl>
+            <div>
+              <dt>승률</dt>
+              <dd>{percent(strategyFiveV06.summary.winRatePct)}</dd>
+            </div>
+            <div>
+              <dt>MDD</dt>
+              <dd>{money(strategyFiveV06.summary.maxDrawdown)}</dd>
+            </div>
+          </dl>
+        </article>
+        <div className="strategy-change">
+          <strong>v0.5에서 청산 목표만 변경</strong>
+          <span>09:10 뒤 0.40~1.20 바스켓에 최대 500만원</span>
+          <span>09:29까지 1.5×P0 미확인 시 09:30 전량청산</span>
+          <span>1.5배 확인 시 중간매도 없이 10×P0까지 전량보유</span>
+          <span>10배 미도달 잔량은 15:15 시간청산</span>
+          <span>추가매수·재진입 없음</span>
+        </div>
+        <article className="strategy-result loss-card">
+          <span>극단일 의존</span>
+          <h3>최고 5일 제외</h3>
+          <strong>
+            {money(strategyFiveV06.summary.pnlExcludingBest5Days, true)}
+          </strong>
+          <dl>
+            <div>
+              <dt>최고 3일 제외</dt>
+              <dd>
+                {money(
+                  strategyFiveV06.summary.pnlExcludingBest3Days,
+                  true,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>5~8월</dt>
+              <dd>{money(strategyFiveV06.validation.totalPnl, true)}</dd>
+            </div>
+          </dl>
+        </article>
+      </section>
+
+      <section className="analysis-summary">
+        <div className="positive">
+          <small>전체 순손익</small>
+          <strong>{money(strategyFiveV06.summary.totalPnl, true)}</strong>
+          <span>종료 {money(strategyFiveV06.summary.endingCash)}</span>
+        </div>
+        <div>
+          <small>수익 / 손실 / 승률</small>
+          <strong>
+            {strategyFiveV06.summary.profitableDays} /{' '}
+            {strategyFiveV06.summary.losingDays} ·{' '}
+            {percent(strategyFiveV06.summary.winRatePct)}
+          </strong>
+          <span>거래 {strategyFiveV06.summary.tradeDays}일</span>
+        </div>
+        <div className="positive">
+          <small>1.5배 확인 포지션</small>
+          <strong>
+            {strategyFiveV06.confirmedOutcomes.positions}건
+          </strong>
+          <span>
+            순수익률{' '}
+            {percent(s5V06Confirmed?.expectedNetReturnPct ?? 0)}
+          </span>
+        </div>
+        <div>
+          <small>실제 10배 신호</small>
+          <strong>
+            {strategyFiveV06.confirmedOutcomes.reached10xSignalPositions}건
+          </strong>
+          <span>
+            확인군의{' '}
+            {percent(
+              (strategyFiveV06.confirmedOutcomes
+                .reached10xSignalPositions /
+                Math.max(
+                  strategyFiveV06.confirmedOutcomes.positions,
+                  1,
+                )) *
+                100,
+            )}
+          </span>
+        </div>
+        <div>
+          <small>10배 실제 매도체결</small>
+          <strong>
+            {strategyFiveV06.confirmedOutcomes.targetSaleFilledPositions}건
+          </strong>
+          <span>
+            잔량 만기평가{' '}
+            {
+              strategyFiveV06.confirmedOutcomes
+                .positionsWithExpiredQuantity
+            }
+            건
+          </span>
+        </div>
+        <div className="negative">
+          <small>v0.5 대비 손익</small>
+          <strong>
+            {money(
+              strategyFiveV06.summary.totalPnl -
+                strategyFiveV05.summary.totalPnl,
+              true,
+            )}
+          </strong>
+          <span>청산 목표 변경 효과만 비교</span>
+        </div>
+      </section>
+
+      <section className="finding-strip">
+        <article>
+          <small>PPT 엄격 미상승군</small>
+          <strong>
+            {strategyFiveV06.pptClaim.strictUnconfirmedReached003}/
+            {strategyFiveV06.pptClaim.strictUnconfirmed30m} ·{' '}
+            {percent(
+              strategyFiveV06.pptClaim
+                .strictUnconfirmedReached003Pct,
+            )}
+          </strong>
+          <span>0.03 도달이며 종가 0원이라는 뜻은 아님</span>
+        </article>
+        <article>
+          <small>순서불명 포함 미상승군</small>
+          <strong>
+            {strategyFiveV06.pptClaim.combinedReached003}/
+            {
+              strategyFiveV06.pptClaim
+                .combinedUnconfirmedIncludingAmbiguous
+            }{' '}
+            · {percent(strategyFiveV06.pptClaim.combinedReached003Pct)}
+          </strong>
+          <span>여기서 남은 값이 41건 · 약 5.97%</span>
+        </article>
+        <article>
+          <small>0.03 미도달 41건</small>
+          <strong>
+            10배 이상 {strategyFiveV06.pptClaim.non003Reached10x}건 ·{' '}
+            {percent(strategyFiveV06.pptClaim.non003Reached10xPct)}
+          </strong>
+          <span>41건 전체가 10배가 아니라 33건</span>
+        </article>
+      </section>
+
+      <section className="analysis-equity">
+        <div className="analysis-section-header">
+          <div>
+            <h3>S5-v0.6 10배 전량보유 계좌곡선</h3>
+            <p>
+              파란 손실 막대를 클릭하면 P0·1.5배·10배선과 실제
+              BUY·SELL 체결을 표시합니다.
+            </p>
+          </div>
+        </div>
+        <BacktestEquityChart
+          daily={strategyFiveV06.daily}
+          onLossDayClick={lossDayHandlers.strategyFiveV06}
         />
       </section>
 

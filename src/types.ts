@@ -647,6 +647,99 @@ export interface StrategyThreeV03AnalysisResponse {
   generatedAt: string
 }
 
+export interface StrategyThreeV04Period extends StrategyThreePeriod {
+  breakEvenDays: number
+  averageTradeDayPnl: number
+  averageBuyPrincipal: number
+  averageDeploymentPct: number
+  fullyDeployedDays: number
+  stopExitDays: number
+  targetExitDays: number
+  fourStageDays: number
+}
+
+export interface StrategyThreeV04AnalysisResponse {
+  status: string
+  strategyVersion: string
+  parentStrategy: string
+  scope: {
+    start: string
+    end: string
+    expiry_days: number
+    development_end: string
+    validation_used_for_selection: boolean
+  }
+  selection: {
+    candidate_count: number
+    selected_key: string
+    criterion: string
+    inputs: Record<string, unknown>
+  }
+  rules: {
+    initial_entry: string
+    planned_daily_principal: number
+    tranche_budgets: number[]
+    maximum_entry_stages: number
+    lower_low_entry: string
+    entry_cutoff: number
+    entry_priority: string
+    stop: {
+      mode: string
+      amount: number
+      mark: string
+      execution: string
+    }
+    target: string
+    time_exit: string
+  }
+  summary: StrategyThreeV04Period & {
+    initialCash: number
+    endingCash: number
+  }
+  development: StrategyThreeV04Period
+  validation: StrategyThreeV04Period
+  comparisonToParent: {
+    total_pnl_difference: number
+    development_pnl_difference: number
+    validation_pnl_difference: number
+    max_drawdown_difference: number
+  }
+  analysis: {
+    byEntryStages: StrategyGroupedResult[]
+    byExitReason: StrategyGroupedResult[]
+    byCallPut: StrategyGroupedResult[]
+  }
+  daily: {
+    date: string
+    startCash: number
+    endCash: number
+    pnl: number
+    entryFilled: boolean
+    code: string
+    callPut: string
+    signalMinute: number | null
+    initialEntryMinute: number | null
+    buyPrincipal: number
+    entryStages: number
+    lowerLowEntries: number
+    averageEntryPrice: number
+    deploymentPct: number
+    stopTriggered: boolean
+    reached2x: boolean
+    exitReason: string
+    exitSignalReason: string
+    expiredQuantity: number
+    mfeMultiple: number
+    maePct: number
+  }[]
+  audit: {
+    passed: boolean
+    errorCount: number
+  }
+  limitations: string[]
+  generatedAt: string
+}
+
 export interface StrategyFourCandidate {
   strategy: string
   baseStrategy: string
@@ -858,6 +951,353 @@ export interface StrategyFiveAnalysisResponse {
   generatedAt: string
 }
 
+export interface StrategyFiveV03Period extends StrategyThreePeriod {
+  breakEvenDays: number
+  averageTradeDayPnl: number
+  averageBuyPrincipal: number
+  earlyTradeDays: number
+  lateTradeDays: number
+  targetExitDays: number
+  stopExitDays: number
+  initialCash: number
+  endingCash: number
+}
+
+export interface StrategyFiveV03Daily {
+  strategy: string
+  date: string
+  startCash: number
+  endCash: number
+  pnl: number
+  signalFound: boolean
+  entryFilled: boolean
+  code: string
+  callPut: string
+  confirmationBranch: string
+  observationMinute: number | null
+  observationPrice: number
+  confirmationMinute: number | null
+  entryMinute: number | null
+  entryPrice: number
+  entryQuantity: number
+  buyPrincipal: number
+  buyFee: number
+  reached2x: boolean
+  stopTriggered: boolean
+  grossSales: number
+  sellFee: number
+  exitReason: string
+  exitMinute: number | null
+  expiredQuantity: number
+  mfeMultiple: number
+  maePct: number
+}
+
+export interface StrategyFiveV03Portfolio {
+  strategyVersion: string
+  summary: StrategyFiveV03Period
+  development: StrategyFiveV03Period
+  validation: StrategyFiveV03Period
+  analysis: {
+    byCallPut: StrategyGroupedResult[]
+    byExitReason: StrategyGroupedResult[]
+    entryExecution: {
+      averageEntryToP0Multiple: number
+      medianEntryToP0Multiple: number
+      averagePremiumOver1_5xPct: number
+      maximumPremiumOver1_5xPct: number
+    }
+    worstDays: StrategyFiveV03Daily[]
+  }
+  daily: StrategyFiveV03Daily[]
+  audit: {
+    passed: boolean
+    errorCount: number
+  }
+}
+
+export interface StrategyFiveV03AnalysisResponse {
+  status: string
+  strategyVersion: string
+  parentStrategy: string
+  scope: {
+    start: string
+    end: string
+    expiry_days: number
+    development_end: string
+    validation_is_independent: boolean
+  }
+  sourceIntent: Record<string, string | boolean>
+  rules: Record<string, unknown>
+  eventStudy: {
+    eligibleContracts: number
+    ambiguousInitialBar: number
+    orderedContracts: number
+    early: {
+      count: number
+      reached2x: number
+      reached2xPct: number
+      reached5x: number
+      reached10x: number
+      reached10xPct: number
+    }
+    earlyUnconfirmed: {
+      count: number
+      reached003: number
+      reached003Pct: number
+      eventual10x: number
+      eventual10xPct: number
+    }
+    late: {
+      count: number
+      reached2x: number
+      reached2xPct: number
+      reached5x: number
+      reached10x: number
+      reached10xPct: number
+    }
+    never: {
+      count: number
+      reached003: number
+      reached003Pct: number
+    }
+  }
+  portfolios: {
+    early: StrategyFiveV03Portfolio
+    late: StrategyFiveV03Portfolio
+  }
+  branchComparison: {
+    lateMinusEarlyTotalPnl: number
+    lateMinusEarlyMaxDrawdown: number
+    lateMinusEarlyTradeDays: number
+  }
+  audit: {
+    passed: boolean
+    errorCount: number
+  }
+  limitations: string[]
+  generatedAt: string
+}
+
+export interface StrategyFiveV04Period {
+  days: number
+  tradeDays: number
+  profitableDays: number
+  losingDays: number
+  breakEvenDays: number
+  winRatePct: number
+  totalPnl: number
+  profitFactor: number
+  minimumDayPnl: number
+  maximumDayPnl: number
+  maxDrawdown: number
+  pnlExcludingBest3Days: number
+  pnlExcludingBest5Days: number
+  initialBuyPrincipal: number
+  averageInitialBuyPrincipal: number
+  earlyConfirmedPositions: number
+  earlyFailedPositions: number
+  lateSignalDays: number
+  lateReentryDays: number
+  lateBuyPrincipal: number
+  expiredQuantity: number
+  initialCash: number
+  endingCash: number
+}
+
+export interface StrategyFiveV04Daily {
+  strategy: string
+  date: string
+  startCash: number
+  endCash: number
+  pnl: number
+  eligibleContracts: number
+  activePremiumBins: number
+  initialPositions: number
+  initialBuyPrincipal: number
+  earlyConfirmedPositions: number
+  earlyFailedPositions: number
+  failedSaleProceeds: number
+  lateSignalFound: boolean
+  lateReentryFilled: boolean
+  lateCode: string
+  lateCallPut: string
+  lateConfirmationMinute: number | null
+  lateEntryMinute: number | null
+  lateBuyPrincipal: number
+  totalBuyPrincipal: number
+  maximumDeployedPrincipal: number
+  totalFees: number
+  expiredQuantity: number
+}
+
+export interface StrategyFiveV04PositionExpectation {
+  group: string
+  count: number
+  profitableCount: number
+  losingCount: number
+  totalBuyPrincipal: number
+  totalPnl: number
+  expectedNetReturnPct: number
+  averagePnl: number
+}
+
+export interface StrategyFiveV04Portfolio {
+  strategyVersion: string
+  rules: Record<string, string>
+  summary: StrategyFiveV04Period
+  development: StrategyFiveV04Period
+  validation: StrategyFiveV04Period
+  positionExpectation: StrategyFiveV04PositionExpectation[]
+  worstDays: StrategyFiveV04Daily[]
+  daily: StrategyFiveV04Daily[]
+  audit: {
+    passed: boolean
+    errorCount: number
+  }
+}
+
+export interface StrategyFiveV04AnalysisResponse {
+  status: string
+  strategyVersion: string
+  scope: {
+    start: string
+    end: string
+    expiry_days: number
+    development_end: string
+    validation_is_independent: boolean
+  }
+  pptClaim: {
+    eligible: number
+    early1_5x: number
+    sameBarAmbiguous: number
+    failed1_5x: number
+    earlyPeakBuckets: Record<string, number>
+  }
+  expectation: {
+    warning: string
+    conditionalEarlyPeakFloorMultiple: number
+    all1320OracleFloorMultiple: number
+    ordered1283OracleFloorMultiple: number
+    allOrZeroTargets: {
+      target1_5x: number
+      target2x: number
+      target5x: number
+      target10x: number
+    }
+  }
+  rawValidation: {
+    definition: string
+    eligible: number
+    sameBarAmbiguous: number
+    orderedConfirmed: number
+    orderedFailed: number
+    confirmedPeakBuckets: Record<string, number>
+    confirmedPeakMedian: number
+    maximumPeakMultiple: number
+    matchesPptExactly: boolean
+  }
+  rules: Record<string, unknown>
+  portfolios: {
+    ev: StrategyFiveV04Portfolio
+    staged: StrategyFiveV04Portfolio
+  }
+  audit: {
+    passed: boolean
+    errorCount: number
+    rawMatchesPpt: boolean
+  }
+  limitations: string[]
+  generatedAt: string
+}
+
+export interface StrategyFiveV05AnalysisResponse {
+  status: string
+  strategyVersion: string
+  scope: {
+    start: string
+    end: string
+    expiry_days: number
+    development_end: string
+    validation_is_independent: boolean
+  }
+  expectation: {
+    source: string
+    conditionalPeakFloorMultiple: number
+    warning: string
+  }
+  rules: Record<string, unknown>
+  forcedExit: {
+    minute: number
+    fullFillPositions: number
+    fullFillQuantity: number
+    noTradeZeroPositions: number
+    noTradeZeroQuantity: number
+  }
+  summary: StrategyFiveV04Period
+  development: StrategyFiveV04Period
+  validation: StrategyFiveV04Period
+  positionExpectation: StrategyFiveV04PositionExpectation[]
+  worstDays: StrategyFiveV04Daily[]
+  daily: StrategyFiveV04Daily[]
+  audit: {
+    passed: boolean
+    errorCount: number
+  }
+  limitations: string[]
+  generatedAt: string
+}
+
+export interface StrategyFiveV06AnalysisResponse {
+  status: string
+  strategyVersion: string
+  scope: {
+    start: string
+    end: string
+    expiry_days: number
+    development_end: string
+    validation_is_independent: boolean
+  }
+  pptClaim: {
+    total: number
+    confirmed30m: number
+    sameBarAmbiguous: number
+    strictUnconfirmed30m: number
+    confirmedReached2x: number
+    confirmedReached2xPct: number
+    strictUnconfirmedReached003: number
+    strictUnconfirmedReached003Pct: number
+    combinedUnconfirmedIncludingAmbiguous: number
+    combinedReached003: number
+    combinedReached003Pct: number
+    combinedNotReached003: number
+    non003Reached10x: number
+    non003Reached10xPct: number
+    interpretation: string
+  }
+  rules: Record<string, unknown>
+  confirmedOutcomes: {
+    positions: number
+    reached10xSignalPositions: number
+    targetSaleFilledPositions: number
+    timeExitSignalPositions: number
+    timeSaleFilledPositions: number
+    positionsWithExpiredQuantity: number
+  }
+  summary: StrategyFiveV04Period
+  development: StrategyFiveV04Period
+  validation: StrategyFiveV04Period
+  positionExpectation: StrategyFiveV04PositionExpectation[]
+  worstDays: StrategyFiveV04Daily[]
+  daily: StrategyFiveV04Daily[]
+  audit: {
+    passed: boolean
+    errorCount: number
+  }
+  limitations: string[]
+  generatedAt: string
+}
+
 export interface StrategyTrade {
   minute: number
   side: 'BUY' | 'SELL' | 'EXPIRE'
@@ -868,6 +1308,28 @@ export interface StrategyTrade {
   principal: number
   fee: number
   cashFlow: number
+}
+
+export interface StrategyChartLevel {
+  key:
+    | 'P0'
+    | 'CONFIRM_1_5X'
+    | 'DECAY_HALF'
+    | 'DECAY_FINAL'
+    | 'TARGET_EV'
+    | 'TARGET_2X'
+    | 'TARGET_5X'
+    | 'TARGET_10X'
+  label: string
+  price: number
+}
+
+export interface StrategyTradeContext {
+  branch: 'EARLY_CONFIRMED' | 'EARLY_FAILED' | 'LATE_REENTRY' | string
+  observationMinute: number
+  observationPrice: number
+  confirmationMinute: number | null
+  levels: StrategyChartLevel[]
 }
 
 export interface StrategyTradeRecord {
@@ -881,6 +1343,7 @@ export interface StrategyTradeRecord {
   fees: number
   firstMinute: number
   lastMinute: number
+  strategyContext: StrategyTradeContext | null
   trades: StrategyTrade[]
 }
 
@@ -895,10 +1358,17 @@ export interface StrategyTradeRecordsResponse {
     losingDays: number
     breakEvenDays: number
     winRatePct: number
+    totalPnl: number
   }
   records: StrategyTradeRecord[]
   strategies: {
     version: string
     label: string
+    tradeDays: number
+    profitableDays: number
+    losingDays: number
+    breakEvenDays: number
+    winRatePct: number
+    totalPnl: number
   }[]
 }

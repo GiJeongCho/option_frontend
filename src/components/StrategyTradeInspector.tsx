@@ -8,6 +8,7 @@ import {
 import { fetchBars, fetchStrategyTradeRecords } from '../api'
 import type {
   OptionBar,
+  StrategyChartLevel,
   StrategyTrade,
   StrategyTradeRecordsResponse,
 } from '../types'
@@ -15,6 +16,7 @@ import {
   OptionChart,
   type MaPeriod,
   type OptionChartMarker,
+  type OptionChartPriceLine,
 } from './OptionChart'
 
 function money(value: number, withSign = false) {
@@ -33,9 +35,52 @@ function minuteLabel(value: number) {
 }
 
 function tradeLabel(trade: StrategyTrade) {
+  if (
+    trade.side === 'EXPIRE' &&
+    trade.reason === 'NO_09_30_LIQUIDITY_ZERO'
+  ) {
+    return '09:30 무유동성 0원 청산'
+  }
   if (trade.side === 'EXPIRE') return '만기 잔량 0원'
   const stage = trade.stage > 0 ? ` ${trade.stage}차` : ''
   return `${trade.side}${stage} ${trade.quantity}계약 @ ${trade.price.toFixed(2)}`
+}
+
+function reasonLabel(value: string) {
+  if (value === 'NO_09_30_LIQUIDITY_ZERO') {
+    return '09:30 실제 거래 없음 · 보수적 0원 청산'
+  }
+  if (value === 'NO_1_5X_09_30_EXIT') {
+    return '09:30 1.5배 미확인 전량청산'
+  }
+  if (value === 'TARGET_10X_ALL') {
+    return 'P0 기준 10배 전량청산'
+  }
+  if (value === 'UNFILLED_ZERO_VALUE') {
+    return '장 종료 미체결 잔량 0원 평가'
+  }
+  if (value === 'TIME') {
+    return '15:15 시간청산'
+  }
+  return value
+}
+
+const STRATEGY_LEVEL_COLORS: Record<StrategyChartLevel['key'], string> = {
+  P0: '#f3c969',
+  CONFIRM_1_5X: '#40dfc5',
+  DECAY_HALF: '#ffad66',
+  DECAY_FINAL: '#ff667d',
+  TARGET_EV: '#c084fc',
+  TARGET_2X: '#79d69f',
+  TARGET_5X: '#56b4e9',
+  TARGET_10X: '#a78bfa',
+}
+
+function branchLabel(value: string) {
+  if (value === 'EARLY_CONFIRMED') return '09:30 이전 1.5배 확인'
+  if (value === 'EARLY_FAILED') return '09:30 미확인'
+  if (value === 'LATE_REENTRY') return '실패대금 지연 재진입'
+  return value
 }
 
 export interface StrategyTradeSelection {
@@ -217,6 +262,65 @@ export function StrategyTradeInspector({
     () => markerDetails.map((item) => item.marker),
     [markerDetails],
   )
+  const decisionBar = useMemo(
+    () => bars.find((bar) => bar.sortKey === 910) ?? null,
+    [bars],
+  )
+  const firstBuy = useMemo(
+    () =>
+      selectedRecord?.trades.find((trade) => trade.side === 'BUY') ??
+      null,
+    [selectedRecord],
+  )
+  const chartPriceLines = useMemo(() => {
+    const levels = selectedRecord?.strategyContext?.levels ?? []
+    const maximumHigh = Math.max(
+      0,
+      ...bars.filter((bar) => !bar.synthetic).map((bar) => bar.high),
+    )
+    const upperKeys = new Set<StrategyChartLevel['key']>([
+      'TARGET_EV',
+      'TARGET_2X',
+      'TARGET_5X',
+      'TARGET_10X',
+    ])
+    const result = levels.flatMap((level) => {
+      if (
+        level.price <= 0 ||
+        (upperKeys.has(level.key) &&
+          maximumHigh > 0 &&
+          level.price > maximumHigh * 1.15)
+      ) {
+        return []
+      }
+      return [
+        {
+          price: level.price,
+          color: STRATEGY_LEVEL_COLORS[level.key],
+          title: level.label,
+        } satisfies OptionChartPriceLine,
+      ]
+    })
+    if (
+      selectedRecord?.strategyContext &&
+      decisionBar &&
+      !decisionBar.synthetic
+    ) {
+      result.unshift({
+        price: decisionBar.open,
+        color: '#f8fafc',
+        title: '09:10 시가',
+      })
+    }
+    if (selectedRecord?.strategyContext && firstBuy) {
+      result.unshift({
+        price: firstBuy.price,
+        color: '#40dfc5',
+        title: `실제 BUY ${minuteLabel(firstBuy.minute)}`,
+      })
+    }
+    return result
+  }, [bars, decisionBar, firstBuy, selectedRecord])
   const selectedTrade =
     markerDetails.find((item) => item.id === selectedMarkerId)?.trade ?? null
   const worstRecords = useMemo(
@@ -314,28 +418,51 @@ export function StrategyTradeInspector({
               {data.summary.breakEvenDays}일
             </strong>
           </div>
+          <div>
+            <small>누적 순손익</small>
+            <strong
+              className={
+                data.summary.totalPnl >= 0
+                  ? 'pnl-positive'
+                  : 'pnl-negative'
+              }
+            >
+              {money(data.summary.totalPnl, true)}
+            </strong>
+          </div>
         </div>
       )}
 
       {data && (
         <div className="strategy-version-shortcuts">
-          <span>S3·S4·S5 빠른 선택</span>
+          <span>전략별 누적 순손익</span>
           <div>
-            {data.strategies
-              .filter((item) => /^S[345]-/.test(item.version))
-              .map((item) => (
-                <button
-                  type="button"
-                  key={item.version}
-                  className={item.version === strategy ? 'active' : ''}
-                  onClick={() => {
-                    setStrategy(item.version)
-                    setLossesOnly(true)
-                  }}
+            {data.strategies.map((item) => (
+              <button
+                type="button"
+                key={item.version}
+                className={item.version === strategy ? 'active' : ''}
+                onClick={() => {
+                  setStrategy(item.version)
+                  setLossesOnly(true)
+                }}
+                aria-label={`${item.version} 누적 순손익 ${money(
+                  item.totalPnl,
+                  true,
+                )}`}
+              >
+                <span>{item.version}</span>
+                <strong
+                  className={
+                    item.totalPnl >= 0
+                      ? 'pnl-positive'
+                      : 'pnl-negative'
+                  }
                 >
-                  {item.version}
-                </button>
-              ))}
+                  {money(item.totalPnl, true)}
+                </strong>
+              </button>
+            ))}
           </div>
         </div>
       )}
@@ -396,8 +523,65 @@ export function StrategyTradeInspector({
                 bars={bars}
                 enabledMas={enabledMas}
                 markers={markers}
+                priceLines={chartPriceLines}
                 onMarkerClick={handleMarkerClick}
               />
+              {selectedRecord.strategyContext && (
+                <div className="strategy-chart-levels">
+                  <div className="strategy-entry-premium">
+                    <strong>
+                      09:10 옵션 프리미엄{' '}
+                      {decisionBar && !decisionBar.synthetic
+                        ? decisionBar.open.toFixed(2)
+                        : '실제 거래 없음'}
+                    </strong>
+                    <span>
+                      {decisionBar && !decisionBar.synthetic
+                        ? `O ${decisionBar.open.toFixed(2)} · H ${decisionBar.high.toFixed(2)} · L ${decisionBar.low.toFixed(2)} · C ${decisionBar.close.toFixed(2)}`
+                        : '보간 가격은 매수 프리미엄으로 사용하지 않음'}
+                    </span>
+                    {firstBuy && (
+                      <span>
+                        실제 BUY {minuteLabel(firstBuy.minute)} · 체결{' '}
+                        {firstBuy.price.toFixed(2)} (슬리피지 포함)
+                      </span>
+                    )}
+                  </div>
+                  <div className="strategy-chart-branch">
+                    <strong>
+                      {branchLabel(selectedRecord.strategyContext.branch)}
+                    </strong>
+                    <span>
+                      P0 {selectedRecord.strategyContext.observationPrice.toFixed(2)}
+                      {' · '}관측{' '}
+                      {minuteLabel(
+                        selectedRecord.strategyContext.observationMinute,
+                      )}
+                      {selectedRecord.strategyContext.confirmationMinute
+                        ? ` · 확인 ${minuteLabel(
+                            selectedRecord.strategyContext.confirmationMinute,
+                          )}`
+                        : data?.strategyVersion === 'S5-v0.5' ||
+                            data?.strategyVersion === 'S5-v0.6-10X'
+                          ? ' · 09:29 미확인'
+                          : ' · 09:30 미확인'}
+                    </span>
+                  </div>
+                  <div className="strategy-chart-level-chips">
+                    {selectedRecord.strategyContext.levels.map((level) => (
+                      <span
+                        key={level.key}
+                        style={{
+                          borderColor: STRATEGY_LEVEL_COLORS[level.key],
+                          color: STRATEGY_LEVEL_COLORS[level.key],
+                        }}
+                      >
+                        {level.label} {level.price.toFixed(2)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="strategy-trade-tape">
                 {selectedRecord.trades.map((trade, index) => {
                   const markerId = `${selectedRecord.id}:${index}`
@@ -412,7 +596,7 @@ export function StrategyTradeInspector({
                     >
                       <span>{minuteLabel(trade.minute)}</span>
                       <strong>{tradeLabel(trade)}</strong>
-                      <small>{trade.reason}</small>
+                      <small>{reasonLabel(trade.reason)}</small>
                     </button>
                   )
                 })}
@@ -422,7 +606,7 @@ export function StrategyTradeInspector({
                   <strong>{tradeLabel(selectedTrade)}</strong>
                   <span>
                     {minuteLabel(selectedTrade.minute)} ·{' '}
-                    {selectedTrade.reason} · 수수료{' '}
+                    {reasonLabel(selectedTrade.reason)} · 수수료{' '}
                     {money(selectedTrade.fee)}
                   </span>
                 </div>
