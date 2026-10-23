@@ -7,6 +7,7 @@ import {
   fetchStrategyFiveV06Analysis,
   fetchStrategyFourAnalysis,
   fetchStrategyOneAnalysis,
+  fetchStrategyPerformanceMetrics,
   fetchStrategyThreeAnalysis,
   fetchStrategyThreeV02Analysis,
   fetchStrategyThreeV03Analysis,
@@ -24,6 +25,7 @@ import type {
   StrategyFiveV06AnalysisResponse,
   StrategyFourAnalysisResponse,
   StrategyLossGroup,
+  StrategyPerformanceMetricsResponse,
   StrategyThreeAnalysisResponse,
   StrategyThreeV02AnalysisResponse,
   StrategyThreeV03AnalysisResponse,
@@ -87,6 +89,144 @@ const S4_DIRECTION_LABELS: Record<string, string> = {
   consensus_filter: '평균회귀·기울기 합의',
 }
 
+type StrategyGuideKey =
+  | 'strategy-1'
+  | 'strategy-2'
+  | 'strategy-3'
+  | 'strategy-4'
+  | 'strategy-5'
+
+interface StrategyGuide {
+  label: string
+  version: string
+  performanceVersion: string
+  title: string
+  summary: string
+  status: string
+  anchorId: string
+  entry: string[]
+  exit: string[]
+  risk: string[]
+}
+
+const STRATEGY_GUIDES: Record<StrategyGuideKey, StrategyGuide> = {
+  'strategy-1': {
+    label: '전략 1',
+    version: 'S1-v0.1',
+    performanceVersion: 'S1-v0.1',
+    title: '고변동성 회복·추세확인 분할매수',
+    summary:
+      '변동성이 높은 만기일에 급락한 옵션이 회복하고 단기 추세까지 확인될 때 세 단계로 매수하는 기준 전략입니다.',
+    status: '기준 전략',
+    anchorId: 'strategy-1-section',
+    entry: [
+      '직전 변동성지수 종가 30 이상',
+      '프리미엄 1.00~1.49 후보',
+      '회복·거래량·이동평균 확인 후 최대 3회 분할매수',
+    ],
+    exit: [
+      '기준 저점 이탈·-30%·MA 역전 시 실패청산',
+      '2배에서 원금회수 후 5배·추적청산',
+    ],
+    risk: [
+      '하루 신규매수 원금 최대 500만원',
+      '수수료·슬리피지·거래량 한도와 미체결 0원 평가 반영',
+    ],
+  },
+  'strategy-2': {
+    label: '전략 2',
+    version: 'S2-v0.2',
+    performanceVersion: 'S2-v0.2',
+    title: 'MA20 상승 확인·탐색 후 증액',
+    summary:
+      '처음부터 전액을 매수하지 않고 탐색 포지션으로 시작한 뒤, 20분 안에 1.5배와 MA20 상승을 확인한 날만 증액합니다.',
+    status: '개선 후보',
+    anchorId: 'strategy-2-section',
+    entry: [
+      '프리미엄 2.50~5.00과 엄격한 AND 신호',
+      '250만원 탐색 진입',
+      '20분 내 1.5배·MA20 상승 확인 시 총 500만원까지 증액',
+    ],
+    exit: [
+      '확인 거래는 최초 체결가 2배에서 전량청산',
+      '15:15 시간청산과 만기 미체결 잔량 0원 평가',
+    ],
+    risk: [
+      '확인 전 과도한 원금 투입 방지',
+      '고정 가격 손절과 재진입은 사용하지 않음',
+    ],
+  },
+  'strategy-3': {
+    label: '전략 3',
+    version: 'S3-v0.1~v0.4',
+    performanceVersion: 'S3-v0.1',
+    title: '저점 회복·돌파와 분할매수 비교',
+    summary:
+      '큰 상승이 나온 옵션의 공통 저점 패턴을 실제 매매 가능한 회복·돌파 신호로 바꾸고, 단일진입과 쌍바닥·저점갱신 분할매수를 비교합니다.',
+    status: '고정 비교 전략',
+    anchorId: 'strategy-3-section',
+    entry: [
+      '직전 60분 저점에서 1.2배 회복',
+      '최근 5분 고점 돌파와 MA20 상승 확인',
+      '버전별 단일진입·확인증액·최대 4회 분할매수 비교',
+    ],
+    exit: [
+      '고정 기준은 최초가격 2배 전량청산',
+      '개선안은 원금회수·추적청산 또는 평가손실 제한 사용',
+    ],
+    risk: [
+      '하루 계획원금 최대 500만원',
+      '개선 버전은 S3-v0.1을 대체하지 않고 별도 비교',
+    ],
+  },
+  'strategy-4': {
+    label: '전략 4',
+    version: 'S4-v0.2',
+    performanceVersion: 'S4-v0.2',
+    title: '코스피200 선물 LSMA 방향 결합',
+    summary:
+      '옵션 신호에 누출 보정 LSMA를 결합해 선물 시가가 LSMA 위면 CALL, 아래면 PUT 후보만 남기는 방향 필터입니다.',
+    status: '전진검증 후보',
+    anchorId: 'strategy-4-section',
+    entry: [
+      '옵션 진입 후보는 S3 계열 신호 사용',
+      '거래일 이전 주봉 LSMA와 당일 선물 시가만 사용',
+      '선물 시가가 LSMA 위면 CALL, 아래면 PUT',
+    ],
+    exit: [
+      '선택된 S3 청산 규칙을 그대로 적용',
+      'LSMA는 종목 방향만 제한하고 청산가격을 바꾸지 않음',
+    ],
+    risk: [
+      '미래 주봉과 당일 종가 사용 금지',
+      '신규 만기일 검증 전 S3 고정 전략을 대체하지 않음',
+    ],
+  },
+  'strategy-5': {
+    label: '전략 5',
+    version: 'S5-v0.2~v0.6',
+    performanceVersion: 'S5-v0.6-10X',
+    title: 'PPT 오전 1.5배 모멘텀·바스켓',
+    summary:
+      '09:00~09:10의 저가 옵션을 관찰하거나 먼저 매수한 뒤, 09:30 전 1.5배 확인 여부에 따라 청산·보유를 분리한 연구 전략입니다.',
+    status: '연구 버전',
+    anchorId: 'strategy-5-section',
+    entry: [
+      '최초 프리미엄 0.40~1.20의 P0 관찰',
+      '버전별 1.5배 확인 후 매수 또는 09:10 이후 바스켓 선매수',
+      '0.1 프리미엄 구간과 하루 최대 500만원 사용',
+    ],
+    exit: [
+      '미확인 포지션은 09:30 시가 청산',
+      '확인 포지션은 3.907583배 또는 10배 목표를 비교',
+    ],
+    risk: [
+      '재진입 없는 버전을 별도 보존',
+      'PPT 집계 미재현과 극단 수익일 의존을 화면에 함께 표시',
+    ],
+  },
+}
+
 function money(value: number, withSign = false) {
   const sign = withSign && value > 0 ? '+' : ''
   return `${sign}${value.toLocaleString('ko-KR')}원`
@@ -94,6 +234,19 @@ function money(value: number, withSign = false) {
 
 function percent(value: number) {
   return `${value.toFixed(2)}%`
+}
+
+function metricValue(
+  value: number | null,
+  digits = 3,
+  suffix = '',
+) {
+  return value === null
+    ? '계산 불가'
+    : `${value.toLocaleString('ko-KR', {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      })}${suffix}`
 }
 
 function winRate(profitableDays: number, tradeDays: number) {
@@ -180,6 +333,13 @@ export function StrategyAnalysisPage() {
     useState<StrategyFiveV05AnalysisResponse | null>(null)
   const [strategyFiveV06, setStrategyFiveV06] =
     useState<StrategyFiveV06AnalysisResponse | null>(null)
+  const [selectedGuideKey, setSelectedGuideKey] =
+    useState<StrategyGuideKey>('strategy-1')
+  const [performanceMetrics, setPerformanceMetrics] =
+    useState<StrategyPerformanceMetricsResponse | null>(null)
+  const [performanceMetricsLoading, setPerformanceMetricsLoading] =
+    useState(true)
+  const [performanceMetricsError, setPerformanceMetricsError] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [tradeSelection, setTradeSelection] =
@@ -301,6 +461,35 @@ export function StrategyAnalysisPage() {
     }
   }, [])
 
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    const guide = STRATEGY_GUIDES[selectedGuideKey]
+    fetchStrategyPerformanceMetrics(
+      guide.performanceVersion,
+      controller.signal,
+    )
+      .then((response) => {
+        if (active) setPerformanceMetrics(response)
+      })
+      .catch((reason: unknown) => {
+        if (active && !isAbortError(reason)) {
+          setPerformanceMetricsError(
+            reason instanceof Error
+              ? reason.message
+              : '논문 성과지표 조회 실패',
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setPerformanceMetricsLoading(false)
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [selectedGuideKey])
+
   const findings = useMemo(() => {
     if (!data) return []
     const exit = data.lossAnalysis.byExitReason[0]
@@ -415,14 +604,20 @@ export function StrategyAnalysisPage() {
   const s5V06Confirmed = strategyFiveV06.positionExpectation.find(
     (row) => row.group === 'EARLY_CONFIRMED',
   )
+  const selectedStrategyGuide = STRATEGY_GUIDES[selectedGuideKey]
+  const scrollToSelectedStrategy = () => {
+    document
+      .getElementById(selectedStrategyGuide.anchorId)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
   return (
     <div className="strategy-analysis-page">
       <section className="analysis-hero">
         <div>
           <span className="card-kicker">STRATEGY RESEARCH LAB</span>
-          <h2>S5 오전 1.5배·09:10 바스켓 경로 검증</h2>
+          <h2>옵션 전략 연구·손실 분석</h2>
           <p>
-            PPT 주장부터 선매수·09:30 청산·무재진입까지 분리 검증
+            전략 1~5의 진입·청산 규칙과 실제 체결 성과를 분리 검증
           </p>
         </div>
         <div className="analysis-audit">
@@ -470,9 +665,237 @@ export function StrategyAnalysisPage() {
         </div>
       </section>
 
+      <section className="strategy-guide-panel">
+        <div className="strategy-guide-selector">
+          <label htmlFor="strategy-guide-select">
+            <span>전략</span>
+            <select
+              id="strategy-guide-select"
+              value={selectedGuideKey}
+              onChange={(event) => {
+                setSelectedGuideKey(event.target.value as StrategyGuideKey)
+                setPerformanceMetrics(null)
+                setPerformanceMetricsError('')
+                setPerformanceMetricsLoading(true)
+              }}
+            >
+              {Object.entries(STRATEGY_GUIDES).map(([key, guide]) => (
+                <option key={key} value={key}>
+                  {guide.label} · {guide.title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div>
+            <span>
+              {selectedStrategyGuide.version} · {selectedStrategyGuide.status}
+            </span>
+            <button type="button" onClick={scrollToSelectedStrategy}>
+              성과 구간 보기
+            </button>
+          </div>
+        </div>
+
+        <details className="strategy-guide-description" open>
+          <summary>선택한 전략 설명</summary>
+          <div className="strategy-guide-heading">
+            <div>
+              <span>{selectedStrategyGuide.label}</span>
+              <h3>{selectedStrategyGuide.title}</h3>
+              <p>{selectedStrategyGuide.summary}</p>
+            </div>
+            <strong>{selectedStrategyGuide.status}</strong>
+          </div>
+          <div className="strategy-guide-columns">
+            <section>
+              <h4>진입 조건</h4>
+              <ul>
+                {selectedStrategyGuide.entry.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </section>
+            <section>
+              <h4>청산 조건</h4>
+              <ul>
+                {selectedStrategyGuide.exit.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </section>
+            <section>
+              <h4>자금·위험관리</h4>
+              <ul>
+                {selectedStrategyGuide.risk.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </section>
+          </div>
+        </details>
+
+        <section className="strategy-paper-metrics" aria-live="polite">
+          <div className="strategy-paper-metrics-heading">
+            <div>
+              <span>논문 31쪽 이후 성과분석 기준</span>
+              <h3>선택 전략 성과지표</h3>
+              <p>
+                {selectedStrategyGuide.performanceVersion}의 계좌곡선을
+                평일 기준 일별 수익률로 변환해 계산합니다.
+              </p>
+            </div>
+            {performanceMetrics && (
+              <strong>
+                {dateLabel(performanceMetrics.period.start)}~
+                {dateLabel(performanceMetrics.period.end)}
+              </strong>
+            )}
+          </div>
+
+          {performanceMetricsLoading && (
+            <div className="strategy-paper-metrics-status">
+              성과지표를 계산하는 중입니다.
+            </div>
+          )}
+          {performanceMetricsError && (
+            <div className="strategy-paper-metrics-status error">
+              {performanceMetricsError}
+            </div>
+          )}
+          {performanceMetrics && (
+            <>
+              <div className="strategy-paper-metrics-grid">
+                {[
+                  {
+                    label: '연평균 수익률',
+                    value: metricValue(
+                      performanceMetrics.metrics.annualizedReturnPct,
+                      2,
+                      '%',
+                    ),
+                    formula: '실제 보유기간 기준 CAGR',
+                  },
+                  {
+                    label: '일별 수익률 편차',
+                    value: metricValue(
+                      performanceMetrics.metrics.dailyReturnDeviationPct,
+                      3,
+                      '%',
+                    ),
+                    formula: '모집단 표준편차 · 분모 n',
+                  },
+                  {
+                    label: '연환산 변동성',
+                    value: metricValue(
+                      performanceMetrics.metrics.annualizedVolatilityPct,
+                      2,
+                      '%',
+                    ),
+                    formula: '일별 편차 × √252',
+                  },
+                  {
+                    label: '샤프 비율',
+                    value: metricValue(
+                      performanceMetrics.metrics.sharpeRatio,
+                    ),
+                    formula: '(연수익률 − Rf) ÷ 연변동성',
+                  },
+                  {
+                    label: 'LPM1',
+                    value: metricValue(
+                      performanceMetrics.metrics.lpm1,
+                      6,
+                    ),
+                    formula: '평균 max(0, τ − r)',
+                  },
+                  {
+                    label: 'LPM2',
+                    value: metricValue(
+                      performanceMetrics.metrics.lpm2,
+                      8,
+                    ),
+                    formula: '평균 max(0, τ − r)²',
+                  },
+                  {
+                    label: '오메가 비율',
+                    value: metricValue(
+                      performanceMetrics.metrics.omegaRatio,
+                    ),
+                    formula: '목표 초과합 ÷ 목표 미달합',
+                  },
+                  {
+                    label: '소르티노 비율',
+                    value: metricValue(
+                      performanceMetrics.metrics.sortinoRatio,
+                    ),
+                    formula: '초과수익 ÷ 연환산 하방편차',
+                  },
+                  {
+                    label: '베타',
+                    value: metricValue(
+                      performanceMetrics.metrics.beta,
+                    ),
+                    formula: '코스피200 선물 대용치 기준',
+                  },
+                  {
+                    label: '최대 낙폭',
+                    value: metricValue(
+                      performanceMetrics.metrics.maximumDrawdownPct,
+                      2,
+                      '%',
+                    ),
+                    formula: '(저점 − 고점) ÷ 고점',
+                  },
+                ].map((metric) => (
+                  <article key={metric.label}>
+                    <span>{metric.label}</span>
+                    <strong>{metric.value}</strong>
+                    <small>{metric.formula}</small>
+                  </article>
+                ))}
+              </div>
+
+              <div className="strategy-paper-metrics-notes">
+                <p>
+                  <strong>계산 기준</strong>
+                  {' · '}
+                  거래일 {performanceMetrics.coverage.observations}일
+                  {' · '}
+                  옵션 만기 관측{' '}
+                  {performanceMetrics.period.strategyEventDays}일
+                  {' · '}
+                  무위험 연{' '}
+                  {performanceMetrics.assumptions.riskFreeAnnualPct}%
+                  {' · '}
+                  목표 연{' '}
+                  {performanceMetrics.assumptions.targetAnnualPct}%
+                </p>
+                <p>
+                  {performanceMetrics.assumptions.returnCalendar}
+                  {' · '}
+                  {performanceMetrics.assumptions.benchmark}
+                </p>
+                {performanceMetrics.warnings.map((warning, index) => (
+                  <p className="warning" key={warning}>
+                    {warning}
+                    {index === 0 &&
+                      performanceMetrics.coverage.missingBenchmarkDates
+                        .length > 0 &&
+                      ` 벤치마크가 없는 전략일 ${performanceMetrics.coverage.missingBenchmarkDates.length}일은 베타 계산에서 제외했습니다.`}
+                  </p>
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+      </section>
+
       <StrategyTradeInspector selection={tradeSelection} />
 
-      <section className="strategy-comparison">
+      <section
+        id="strategy-2-section"
+        className="strategy-comparison strategy-anchor"
+      >
         <article className="strategy-result loss-card">
           <span>{data.strategyVersion}</span>
           <h3>기존 분할매수</h3>
@@ -612,7 +1035,10 @@ export function StrategyAnalysisPage() {
         </article>
       </section>
 
-      <div className="analysis-divider">
+      <div
+        id="strategy-3-section"
+        className="analysis-divider strategy-anchor"
+      >
         <span>{strategyThree.strategyVersion}</span>
         5배·10배 공통점에서 만든 진입·청산 분리 전략
       </div>
@@ -1321,7 +1747,10 @@ export function StrategyAnalysisPage() {
         />
       </section>
 
-      <div className="analysis-divider">
+      <div
+        id="strategy-4-section"
+        className="analysis-divider strategy-anchor"
+      >
         <span>{strategyFour.strategyVersion}</span>
         코스피200 선물 주봉 LSMA·옵션 방향 정렬
       </div>
@@ -1531,7 +1960,10 @@ export function StrategyAnalysisPage() {
         />
       </section>
 
-      <div className="analysis-divider">
+      <div
+        id="strategy-5-section"
+        className="analysis-divider strategy-anchor"
+      >
         <span>{strategyFive.strategyVersion}</span>
         PPT만 사용한 오전 30분 1.5배 확인 후 매수 전략
       </div>
@@ -2556,7 +2988,10 @@ export function StrategyAnalysisPage() {
         />
       </section>
 
-      <div className="analysis-divider">
+      <div
+        id="strategy-1-section"
+        className="analysis-divider strategy-anchor"
+      >
         <span>{data.strategyVersion}</span>
         기존 전략의 손실 구조
       </div>

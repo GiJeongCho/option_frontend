@@ -67,6 +67,74 @@ export interface VolatilityResponse {
   bars: VolatilityBar[]
 }
 
+export interface MarketIndexBar {
+  time: number
+  label: string
+  sortKey: number
+  open: number
+  high: number
+  low: number
+  close: number
+  normalizedClose: number
+}
+
+export interface MarketBasisPoint {
+  time: number
+  label: string
+  value: number
+}
+
+export interface MarketVixBar extends VolatilityBar {
+  ma5: number | null
+  ma20: number | null
+}
+
+export interface MarketContextResponse {
+  date: string
+  decisionMinute: number
+  spot: MarketIndexBar[]
+  futures: MarketIndexBar[]
+  basis: MarketBasisPoint[]
+  vix: {
+    knownThrough: string | null
+    bars: MarketVixBar[]
+    snapshot: {
+      close: number | null
+      ma5: number | null
+      ma20: number | null
+      slope5: number | null
+      slope20: number | null
+      slope120: number | null
+    }
+  }
+  regime: {
+    key: 'EXPANDING' | 'HIGH_STABLE' | 'CONTRACTING' | 'NORMAL'
+    vixTrendPoints: number
+    intradayExpansionPoints: number
+    score: number
+    spotRv5: number | null
+    spotRv20: number | null
+    spotRv60: number | null
+    futuresRv5: number | null
+    futuresRv20: number | null
+    futuresRv60: number | null
+  }
+  indexData: {
+    precedence: string
+    spot: {
+      start: string
+      end: string
+      rows: number
+    }
+    futures: {
+      start: string
+      end: string
+      rows: number
+    }
+  }
+  dataNotice: string
+}
+
 export type BacktestExitMode = 'time_only' | 'two_x_all' | 'runner'
 export type BacktestLiquidityMode = 'next_bar' | 'volume_10pct'
 
@@ -1371,4 +1439,225 @@ export interface StrategyTradeRecordsResponse {
     winRatePct: number
     totalPnl: number
   }[]
+}
+
+export interface StrategyPerformanceMetricsResponse {
+  strategyVersion: string
+  strategyLabel: string
+  period: {
+    start: string
+    end: string
+    strategyEventDays: number
+    weekdayObservations: number
+    holdingYears: number
+  }
+  assumptions: {
+    tradingDaysPerYear: number
+    riskFreeAnnualPct: number
+    riskFreeSource: string
+    targetAnnualPct: number
+    targetSource: string
+    benchmark: string
+    returnCalendar: string
+    annualReturnBasis: string
+  }
+  metrics: {
+    annualizedReturnPct: number | null
+    dailyReturnDeviationPct: number
+    annualizedVolatilityPct: number
+    sharpeRatio: number | null
+    lpm1: number
+    lpm2: number
+    omegaRatio: number | null
+    sortinoRatio: number | null
+    beta: number | null
+    maximumDrawdownPct: number
+  }
+  coverage: {
+    observations: number
+    benchmarkObservations: number
+    missingBenchmarkDates: string[]
+  }
+  warnings: string[]
+}
+
+export interface StrategyVersionMetadata {
+  family: string
+  familyLabel: string
+  title: string
+  summary: string
+  status: string
+  entry: string[]
+  exit: string[]
+  risk: string[]
+}
+
+export interface StrategyVersionSummary {
+  period: {
+    start: string
+    end: string
+  }
+  expiryDays: number
+  signalDays: number
+  tradeDays: number
+  profitableDays: number
+  losingDays: number
+  breakEvenDays: number
+  noTradeDays: number
+  winRatePct: number
+  initialCash: number
+  endingCash: number
+  totalPnl: number
+  totalReturnPct: number
+  profitFactor: number | null
+  averageTradeDayPnl: number
+  minimumDayPnl: number
+  maximumDayPnl: number
+  maxDrawdown: number
+  maxDrawdownPct: number
+  pnlExcludingBest3Days: number
+  pnlExcludingBest5Days: number
+  totalBuyPrincipal: number
+  totalFees: number
+  expiredQuantity: number
+}
+
+export interface StrategyVersionCatalogItem {
+  version: string
+  label: string
+  metadata: StrategyVersionMetadata
+  summary: StrategyVersionSummary
+  returnRank: number
+}
+
+export interface StrategyVersionCatalogResponse {
+  count: number
+  defaultStrategyVersion: string
+  rankingBasis: string
+  comparisonWarning: string
+  strategies: StrategyVersionCatalogItem[]
+}
+
+export interface StrategyComparisonPoint {
+  date: string
+  endCash: number
+  pnl: number
+  returnPct: number
+}
+
+export interface StrategyComparisonSeries {
+  version: string
+  label: string
+  family: string
+  title: string
+  period: {
+    start: string
+    end: string
+  }
+  initialCash: number
+  endingCash: number
+  totalPnl: number
+  totalReturnPct: number
+  winRatePct: number
+  points: StrategyComparisonPoint[]
+}
+
+export interface StrategyComparisonResponse {
+  period: {
+    start: string
+    end: string
+  }
+  valueBasis: string
+  selectedCount: number
+  series: StrategyComparisonSeries[]
+}
+
+export interface StrategyLogicResponse {
+  strategyVersion: string
+  strategyLabel: string
+  metadata: StrategyVersionMetadata
+  summary: StrategyVersionSummary
+  document: {
+    available: boolean
+    name: string | null
+    content: string | null
+    note: string
+  }
+}
+
+export interface StrategyVersionDaily {
+  date: string
+  startCash: number
+  endCash: number
+  pnl: number
+  tradeDay: boolean
+}
+
+export interface StrategyVersionDetailResponse {
+  strategyVersion: string
+  strategyLabel: string
+  metadata: StrategyVersionMetadata
+  summary: StrategyVersionSummary
+  ranking: {
+    returnRank: number
+    strategyCount: number
+    isHighestReturn: boolean
+    basis: string
+    warning: string
+  }
+  daily: StrategyVersionDaily[]
+  worstDays: StrategyVersionDaily[]
+  bestDays: StrategyVersionDaily[]
+  monthlyLosses: {
+    month: string
+    lossDays: number
+    totalLoss: number
+    averageLoss: number
+    worstLoss: number
+  }[]
+  exitReasons: {
+    reason: string
+    count: number
+    profitableCount: number
+    losingCount: number
+    breakEvenCount: number
+    totalPnl: number
+    averagePnl: number
+  }[]
+}
+
+export interface StrategySeedBacktestDaily extends StrategyVersionDaily {
+  requiredCash: number
+  skippedForCash: boolean
+}
+
+export interface StrategySeedBacktestResponse {
+  strategyVersion: string
+  strategyLabel: string
+  initialCash: number
+  originalInitialCash: number
+  rules: {
+    changedParameter: string
+    entryExitRules: string
+    positionQuantities: string
+    leverage: string
+    insufficientCashAction: string
+  }
+  summary: StrategyVersionSummary
+  execution: {
+    originalTradeDays: number
+    executedTradeDays: number
+    skippedTradeDays: number
+    skippedDates: {
+      date: string
+      availableCash: number
+      requiredCash: number
+    }[]
+  }
+  daily: StrategySeedBacktestDaily[]
+  worstDays: StrategySeedBacktestDaily[]
+  bestDays: StrategySeedBacktestDaily[]
+  monthlyLosses: StrategyVersionDetailResponse['monthlyLosses']
+  exitReasons: StrategyVersionDetailResponse['exitReasons']
+  performanceMetrics: StrategyPerformanceMetricsResponse
 }

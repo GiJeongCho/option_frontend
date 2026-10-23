@@ -6,22 +6,30 @@ import type {
   BarsResponse,
   ContractsResponse,
   DatesResponse,
+  MarketContextResponse,
   Session,
   StrategyAnalysisResponse,
+  StrategyComparisonResponse,
   StrategyFiveAnalysisResponse,
   StrategyFiveV03AnalysisResponse,
   StrategyFiveV04AnalysisResponse,
   StrategyFiveV05AnalysisResponse,
   StrategyFiveV06AnalysisResponse,
   StrategyFourAnalysisResponse,
+  StrategyLogicResponse,
+  StrategyPerformanceMetricsResponse,
+  StrategySeedBacktestResponse,
   StrategyThreeAnalysisResponse,
   StrategyThreeV02AnalysisResponse,
   StrategyThreeV03AnalysisResponse,
   StrategyThreeV04AnalysisResponse,
   StrategyTradeRecordsResponse,
   StrategyTwoAnalysisResponse,
+  StrategyVersionCatalogResponse,
+  StrategyVersionDetailResponse,
   VolatilityResponse,
 } from './types'
+import { bundledStrategyLogicDocument } from './strategyLogicDocuments'
 
 async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, { signal })
@@ -71,6 +79,21 @@ export function fetchVolatility(
   signal?: AbortSignal,
 ): Promise<VolatilityResponse> {
   return request<VolatilityResponse>('/api/volatility', signal)
+}
+
+export function fetchMarketContext(
+  date: string,
+  minute: number,
+  signal?: AbortSignal,
+): Promise<MarketContextResponse> {
+  const query = new URLSearchParams({
+    date,
+    minute: String(minute),
+  })
+  return request<MarketContextResponse>(
+    `/api/market-context?${query}`,
+    signal,
+  )
 }
 
 export function fetchBacktestOptions(
@@ -222,6 +245,172 @@ export function fetchStrategyFiveV06Analysis(
 ): Promise<StrategyFiveV06AnalysisResponse> {
   return request<StrategyFiveV06AnalysisResponse>(
     '/api/strategy-analysis/strategy-5-v06',
+    signal,
+  )
+}
+
+export function fetchStrategyPerformanceMetrics(
+  strategy: string,
+  signal?: AbortSignal,
+  riskFreeAnnualPct = 0,
+  targetAnnualPct = 0,
+): Promise<StrategyPerformanceMetricsResponse> {
+  const query = new URLSearchParams({
+    strategy,
+    riskFreeAnnualPct: String(riskFreeAnnualPct),
+    targetAnnualPct: String(targetAnnualPct),
+  })
+  return request<StrategyPerformanceMetricsResponse>(
+    `/api/strategy-analysis/performance-metrics?${query}`,
+    signal,
+  )
+}
+
+export function fetchStrategyVersionCatalog(
+  signal?: AbortSignal,
+): Promise<StrategyVersionCatalogResponse> {
+  return request<StrategyVersionCatalogResponse>(
+    '/api/strategy-analysis/catalog',
+    signal,
+  )
+}
+
+export async function fetchStrategyComparison(
+  strategies: string[],
+  signal?: AbortSignal,
+): Promise<StrategyComparisonResponse> {
+  const query = new URLSearchParams({
+    strategies: strategies.join(','),
+  })
+  const response = await fetch(
+    `/api/strategy-analysis/comparison?${query}`,
+    { signal },
+  )
+  if (response.ok) {
+    return (await response.json()) as StrategyComparisonResponse
+  }
+  if (response.status !== 404) {
+    let message = `요청 실패 (${response.status})`
+    try {
+      const payload = (await response.json()) as { detail?: string }
+      if (payload.detail) message = payload.detail
+    } catch {
+      // JSON 오류 본문이 아니면 기본 메시지를 사용한다.
+    }
+    throw new Error(message)
+  }
+
+  // 이전 백엔드 프로세스에도 비교 차트가 보이도록 기존 상세 API를
+  // 조합한다. 백엔드 재시작 후에는 위 전용 API가 우선 사용된다.
+  const details = await Promise.all(
+    strategies.map((strategy) =>
+      fetchStrategyVersionDetail(strategy, signal),
+    ),
+  )
+  const allDates = details.flatMap((detail) =>
+    detail.daily.map((row) => row.date),
+  )
+  if (allDates.length === 0) {
+    throw new Error('비교할 전략의 일별 결과가 없습니다.')
+  }
+  return {
+    period: {
+      start: allDates.reduce((minimum, date) =>
+        date < minimum ? date : minimum,
+      ),
+      end: allDates.reduce((maximum, date) =>
+        date > maximum ? date : maximum,
+      ),
+    },
+    valueBasis:
+      '각 전략의 자체 시작자금을 0%로 놓고 일별 종료자산의 누적 변화율을 계산했습니다.',
+    selectedCount: details.length,
+    series: details.map((detail) => ({
+      version: detail.strategyVersion,
+      label: detail.strategyLabel,
+      family: detail.metadata.family,
+      title: detail.metadata.title,
+      period: detail.summary.period,
+      initialCash: detail.summary.initialCash,
+      endingCash: detail.summary.endingCash,
+      totalPnl: detail.summary.totalPnl,
+      totalReturnPct: detail.summary.totalReturnPct,
+      winRatePct: detail.summary.winRatePct,
+      points: detail.daily.map((row) => ({
+        date: row.date,
+        endCash: row.endCash,
+        pnl: row.pnl,
+        returnPct:
+          ((row.endCash - detail.summary.initialCash) /
+            detail.summary.initialCash) *
+          100,
+      })),
+    })),
+  }
+}
+
+export async function fetchStrategyLogic(
+  strategy: string,
+  signal?: AbortSignal,
+): Promise<StrategyLogicResponse> {
+  const query = new URLSearchParams({ strategy })
+  const response = await fetch(
+    `/api/strategy-analysis/logic?${query}`,
+    { signal },
+  )
+  if (response.ok) {
+    return (await response.json()) as StrategyLogicResponse
+  }
+
+  const bundled = bundledStrategyLogicDocument(strategy)
+  if (response.status === 404 && bundled) {
+    const detail = await fetchStrategyVersionDetail(strategy, signal)
+    return {
+      strategyVersion: detail.strategyVersion,
+      strategyLabel: detail.strategyLabel,
+      metadata: detail.metadata,
+      summary: detail.summary,
+      document: {
+        available: true,
+        name: bundled.name,
+        content: bundled.content,
+        note: '앱에 포함된 상세 Markdown 문서를 표시합니다.',
+      },
+    }
+  }
+
+  let message = `요청 실패 (${response.status})`
+  try {
+    const payload = (await response.json()) as { detail?: string }
+    if (payload.detail) message = payload.detail
+  } catch {
+    // JSON 오류 본문이 아니면 기본 메시지를 사용한다.
+  }
+  throw new Error(message)
+}
+
+export function fetchStrategyVersionDetail(
+  strategy: string,
+  signal?: AbortSignal,
+): Promise<StrategyVersionDetailResponse> {
+  const query = new URLSearchParams({ strategy })
+  return request<StrategyVersionDetailResponse>(
+    `/api/strategy-analysis/version-detail?${query}`,
+    signal,
+  )
+}
+
+export function fetchStrategySeedBacktest(
+  strategy: string,
+  initialCash: number,
+  signal?: AbortSignal,
+): Promise<StrategySeedBacktestResponse> {
+  const query = new URLSearchParams({
+    strategy,
+    initialCash: String(initialCash),
+  })
+  return request<StrategySeedBacktestResponse>(
+    `/api/strategy-analysis/seed-backtest?${query}`,
     signal,
   )
 }

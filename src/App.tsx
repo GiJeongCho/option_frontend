@@ -7,7 +7,7 @@ import {
   type ContractView,
 } from './components/OptionChainPicker'
 import { OptionChart, type MaPeriod } from './components/OptionChart'
-import { StrategyAnalysisPage } from './components/StrategyAnalysisPage'
+import { StrategyVersionPage } from './components/StrategyVersionPage'
 import { VolatilityChart } from './components/VolatilityChart'
 import type {
   CallPutFilter,
@@ -256,7 +256,7 @@ function App() {
               onClick={() => navigate('strategy-analysis')}
               type="button"
             >
-              전략 손실 분석
+              전략별 분석
             </button>
           </nav>
           <div className="data-status">
@@ -482,7 +482,7 @@ function App() {
           <BacktestPanel />
         </>
       ) : (
-        <StrategyAnalysisPage />
+        <StrategyVersionPage />
       )}
     </main>
   )

@@ -10,7 +10,7 @@ export default defineConfig({
     // Cloudflare 터널(trycloudflare.com) 등 외부 도메인 접속 허용
     allowedHosts: ['.trycloudflare.com'],
     proxy: {
-      '/api': 'http://127.0.0.1:8000',
+      '/api': 'http://127.0.0.1:8713',
     },
   },
 })

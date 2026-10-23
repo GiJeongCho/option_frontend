@@ -15,9 +15,9 @@ import {
 import type { OptionBar } from '../types'
 
 const MA_CONFIG = {
-  5: { color: '#f3c969', title: 'MA 5' },
-  20: { color: '#56b4e9', title: 'MA 20' },
-  60: { color: '#c084fc', title: 'MA 60' },
+  5: { color: '#ca8a04', title: 'MA 5' },
+  20: { color: '#0284c7', title: 'MA 20' },
+  60: { color: '#9333ea', title: 'MA 60' },
 } as const
 
 export type MaPeriod = keyof typeof MA_CONFIG
@@ -54,12 +54,50 @@ export interface OptionChartPriceLine {
   lineStyle?: LineStyle
 }
 
+export interface ChartTimeRange {
+  from: Time
+  to: Time
+}
+
+function numericTime(value: Time) {
+  if (typeof value === 'number') return value
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value)
+    return Number.isNaN(parsed) ? null : parsed / 1000
+  }
+  return Date.UTC(value.year, value.month - 1, value.day) / 1000
+}
+
+function sameTimeRange(
+  left: ChartTimeRange | null,
+  right: ChartTimeRange | null,
+) {
+  if (left === null || right === null) return left === right
+  const leftFrom = numericTime(left.from)
+  const leftTo = numericTime(left.to)
+  const rightFrom = numericTime(right.from)
+  const rightTo = numericTime(right.to)
+  return (
+    leftFrom !== null &&
+    leftTo !== null &&
+    rightFrom !== null &&
+    rightTo !== null &&
+    Math.abs(leftFrom - rightFrom) < 1 &&
+    Math.abs(leftTo - rightTo) < 1
+  )
+}
+
 interface OptionChartProps {
   bars: OptionBar[]
   enabledMas: Set<MaPeriod>
   markers?: OptionChartMarker[]
   priceLines?: OptionChartPriceLine[]
   onMarkerClick?: (markerId: string) => void
+  syncRange?: ChartTimeRange | null
+  onSyncRangeChange?: (range: ChartTimeRange | null) => void
+  syncCrosshairTime?: number | null
+  onSyncCrosshairTimeChange?: (time: number | null) => void
+  showViewportControls?: boolean
 }
 
 function movingAverage(bars: OptionBar[], period: number) {
@@ -78,8 +116,33 @@ export function OptionChart({
   markers = [],
   priceLines = [],
   onMarkerClick,
+  syncRange,
+  onSyncRangeChange,
+  syncCrosshairTime,
+  onSyncCrosshairTimeChange,
+  showViewportControls = false,
 }: OptionChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const applyRangeRef = useRef<(range: ChartTimeRange | null) => void>(
+    () => undefined,
+  )
+  const applyCrosshairRef = useRef<(time: number | null) => void>(
+    () => undefined,
+  )
+  const fitContentRef = useRef<() => void>(() => undefined)
+  const rangeCallbackRef = useRef(onSyncRangeChange)
+  const crosshairCallbackRef = useRef(onSyncCrosshairTimeChange)
+  const suppressedRangeRef = useRef<ChartTimeRange | null>(null)
+  const suppressRangeUntilRef = useRef(0)
+  const suppressCrosshairUntilRef = useRef(0)
+
+  useEffect(() => {
+    rangeCallbackRef.current = onSyncRangeChange
+  }, [onSyncRangeChange])
+
+  useEffect(() => {
+    crosshairCallbackRef.current = onSyncCrosshairTimeChange
+  }, [onSyncCrosshairTimeChange])
 
   useEffect(() => {
     const container = containerRef.current
@@ -89,20 +152,21 @@ export function OptionChart({
       width: container.clientWidth,
       height: 540,
       layout: {
-        background: { type: ColorType.Solid, color: '#0c1424' },
-        textColor: '#8795ad',
+        background: { type: ColorType.Solid, color: '#ffffff' },
+        textColor: '#475569',
         fontFamily: '"Pretendard Variable", "Segoe UI", sans-serif',
+        fontSize: 13,
       },
       grid: {
-        vertLines: { color: 'rgba(117, 139, 177, 0.08)' },
-        horzLines: { color: 'rgba(117, 139, 177, 0.08)' },
+        vertLines: { color: 'rgba(148, 163, 184, 0.16)' },
+        horzLines: { color: 'rgba(148, 163, 184, 0.2)' },
       },
       rightPriceScale: {
-        borderColor: 'rgba(117, 139, 177, 0.18)',
+        borderColor: '#cbd5e1',
         scaleMargins: { top: 0.08, bottom: 0.22 },
       },
       timeScale: {
-        borderColor: 'rgba(117, 139, 177, 0.18)',
+        borderColor: '#cbd5e1',
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 5,
@@ -112,12 +176,12 @@ export function OptionChart({
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: {
-          color: 'rgba(148, 163, 184, 0.45)',
-          labelBackgroundColor: '#263249',
+          color: 'rgba(71, 85, 105, 0.38)',
+          labelBackgroundColor: '#334155',
         },
         horzLine: {
-          color: 'rgba(148, 163, 184, 0.45)',
-          labelBackgroundColor: '#263249',
+          color: 'rgba(71, 85, 105, 0.38)',
+          labelBackgroundColor: '#334155',
         },
       },
       localization: {
@@ -128,12 +192,12 @@ export function OptionChart({
     })
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#ff667d',
-      downColor: '#4f93ff',
-      borderUpColor: '#ff667d',
-      borderDownColor: '#4f93ff',
-      wickUpColor: '#ff667d',
-      wickDownColor: '#4f93ff',
+      upColor: '#dc2626',
+      downColor: '#2563eb',
+      borderUpColor: '#dc2626',
+      borderDownColor: '#2563eb',
+      wickUpColor: '#dc2626',
+      wickDownColor: '#2563eb',
       priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
     })
     candleSeries.setData(
@@ -144,6 +208,11 @@ export function OptionChart({
         low: bar.low,
         close: bar.close,
       })),
+    )
+    const barsByTime = new Map(
+      bars
+        .filter((bar) => !bar.synthetic)
+        .map((bar) => [bar.time, bar] as const),
     )
     for (const line of priceLines) {
       candleSeries.createPriceLine({
@@ -171,8 +240,8 @@ export function OptionChart({
         value: bar.volume,
         color:
           bar.close >= bar.open
-            ? 'rgba(255, 102, 125, 0.35)'
-            : 'rgba(79, 147, 255, 0.35)',
+            ? 'rgba(220, 38, 38, 0.3)'
+            : 'rgba(37, 99, 235, 0.3)',
       })),
     )
 
@@ -198,7 +267,7 @@ export function OptionChart({
             id: marker.id,
             time: marker.time as UTCTimestamp,
             position: marker.side === 'BUY' ? 'belowBar' : 'aboveBar',
-            color: marker.side === 'BUY' ? '#40dfc5' : '#ff8093',
+            color: marker.side === 'BUY' ? '#0f766e' : '#dc2626',
             shape: marker.side === 'BUY' ? 'arrowUp' : 'arrowDown',
             text: marker.text,
             size: 1.25,
@@ -216,17 +285,121 @@ export function OptionChart({
       })
     }
 
-    chart.timeScale().fitContent()
+    chart.timeScale().subscribeVisibleTimeRangeChange((range) => {
+      const nextRange = range ? { from: range.from, to: range.to } : null
+      if (
+        performance.now() <= suppressRangeUntilRef.current ||
+        sameTimeRange(nextRange, suppressedRangeRef.current)
+      ) {
+        suppressedRangeRef.current = null
+        return
+      }
+      rangeCallbackRef.current?.(nextRange)
+    })
+    chart.subscribeCrosshairMove((parameter) => {
+      if (performance.now() <= suppressCrosshairUntilRef.current) return
+      crosshairCallbackRef.current?.(
+        typeof parameter.time === 'number' ? parameter.time : null,
+      )
+    })
+    applyRangeRef.current = (range) => {
+      if (!range) return
+      const current = chart.timeScale().getVisibleRange()
+      const currentRange = current
+        ? { from: current.from, to: current.to }
+        : null
+      if (sameTimeRange(currentRange, range)) return
+      suppressedRangeRef.current = range
+      suppressRangeUntilRef.current = performance.now() + 250
+      chart.timeScale().setVisibleRange(range)
+    }
+    applyCrosshairRef.current = (time) => {
+      suppressCrosshairUntilRef.current = performance.now() + 50
+      const bar = time === null ? undefined : barsByTime.get(time)
+      if (bar && time !== null) {
+        chart.setCrosshairPosition(
+          bar.close,
+          time as UTCTimestamp,
+          candleSeries,
+        )
+      } else {
+        chart.clearCrosshairPosition()
+      }
+    }
+    let disposed = false
+    const fitEntireContent = (notifyParent: boolean) => {
+      if (disposed || container.clientWidth <= 0) return false
+      suppressedRangeRef.current = null
+      suppressRangeUntilRef.current = performance.now() + 250
+      chart.timeScale().fitContent()
+      candleSeries.priceScale().applyOptions({ autoScale: true })
+      if (notifyParent) {
+        requestAnimationFrame(() => {
+          if (disposed) return
+          const range = chart.timeScale().getVisibleRange()
+          rangeCallbackRef.current?.(
+            range ? { from: range.from, to: range.to } : null,
+          )
+        })
+      }
+      return true
+    }
+    fitContentRef.current = () => {
+      fitEntireContent(true)
+    }
+    let initiallyFitted = false
+    const fitWhenVisible = () => {
+      if (initiallyFitted) return
+      initiallyFitted = fitEntireContent(false)
+    }
+    const initialFitFrame = requestAnimationFrame(fitWhenVisible)
     const observer = new ResizeObserver(([entry]) => {
       chart.applyOptions({ width: entry.contentRect.width })
+      if (!initiallyFitted && entry.contentRect.width > 0) {
+        requestAnimationFrame(fitWhenVisible)
+      }
     })
     observer.observe(container)
 
     return () => {
+      disposed = true
+      cancelAnimationFrame(initialFitFrame)
       observer.disconnect()
+      applyRangeRef.current = () => undefined
+      applyCrosshairRef.current = () => undefined
+      fitContentRef.current = () => undefined
       chart.remove()
     }
   }, [bars, enabledMas, markers, priceLines, onMarkerClick])
 
-  return <div className="chart-host option-chart" ref={containerRef} />
+  useEffect(() => {
+    applyRangeRef.current(syncRange ?? null)
+  }, [syncRange])
+
+  useEffect(() => {
+    applyCrosshairRef.current(syncCrosshairTime ?? null)
+  }, [syncCrosshairTime])
+
+  const realBars = bars.filter((bar) => !bar.synthetic)
+  const firstLabel = realBars[0]?.label
+  const lastLabel = realBars.at(-1)?.label
+
+  return (
+    <>
+      {showViewportControls && (
+        <div className="option-chart-viewport">
+          <span>
+            원자료 실제 분봉 {realBars.length.toLocaleString('ko-KR')}개
+            {firstLabel && lastLabel
+              ? ` · ${firstLabel.slice(-5)}~${lastLabel.slice(-5)}`
+              : ''}
+          </span>
+          <button type="button" onClick={() => fitContentRef.current()}>
+            전체 분봉 보기
+          </button>
+        </div>
+      )}
+      <div className="chart-host option-chart" ref={containerRef} />
+    </>
+  )
 }

@@ -33,19 +33,20 @@ export function VolatilityChart({ bars }: VolatilityChartProps) {
       width: container.clientWidth,
       height: 250,
       layout: {
-        background: { type: ColorType.Solid, color: '#101a2c' },
-        textColor: '#7f8ca3',
+        background: { type: ColorType.Solid, color: '#ffffff' },
+        textColor: '#475569',
         fontFamily: '"Pretendard Variable", "Segoe UI", sans-serif',
+        fontSize: 13,
       },
       grid: {
-        vertLines: { color: 'rgba(117, 139, 177, 0.06)' },
-        horzLines: { color: 'rgba(117, 139, 177, 0.06)' },
+        vertLines: { color: 'rgba(148, 163, 184, 0.16)' },
+        horzLines: { color: 'rgba(148, 163, 184, 0.2)' },
       },
       rightPriceScale: {
-        borderColor: 'rgba(117, 139, 177, 0.16)',
+        borderColor: '#cbd5e1',
       },
       timeScale: {
-        borderColor: 'rgba(117, 139, 177, 0.16)',
+        borderColor: '#cbd5e1',
         rightOffset: 3,
         barSpacing: 5,
       },
@@ -56,9 +57,9 @@ export function VolatilityChart({ bars }: VolatilityChartProps) {
     })
 
     const closeSeries = chart.addSeries(AreaSeries, {
-      lineColor: '#2dd4bf',
-      topColor: 'rgba(45, 212, 191, 0.28)',
-      bottomColor: 'rgba(45, 212, 191, 0.02)',
+      lineColor: '#0f766e',
+      topColor: 'rgba(15, 118, 110, 0.2)',
+      bottomColor: 'rgba(15, 118, 110, 0.02)',
       lineWidth: 2,
       priceLineVisible: false,
     })
@@ -67,7 +68,7 @@ export function VolatilityChart({ bars }: VolatilityChartProps) {
     )
 
     const maSeries = chart.addSeries(LineSeries, {
-      color: '#f3c969',
+      color: '#ca8a04',
       lineWidth: 2,
       title: '20일 평균',
       priceLineVisible: false,

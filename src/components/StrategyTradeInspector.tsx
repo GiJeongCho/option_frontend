@@ -5,8 +5,13 @@ import {
   useRef,
   useState,
 } from 'react'
-import { fetchBars, fetchStrategyTradeRecords } from '../api'
+import {
+  fetchBars,
+  fetchMarketContext,
+  fetchStrategyTradeRecords,
+} from '../api'
 import type {
+  MarketContextResponse,
   OptionBar,
   StrategyChartLevel,
   StrategyTrade,
@@ -14,10 +19,12 @@ import type {
 } from '../types'
 import {
   OptionChart,
+  type ChartTimeRange,
   type MaPeriod,
   type OptionChartMarker,
   type OptionChartPriceLine,
 } from './OptionChart'
+import { MarketContextChart } from './MarketContextChart'
 
 function money(value: number, withSign = false) {
   const sign = withSign && value > 0 ? '+' : ''
@@ -56,6 +63,18 @@ function reasonLabel(value: string) {
   if (value === 'TARGET_10X_ALL') {
     return 'P0 기준 10배 전량청산'
   }
+  if (value === 'VIX_RV_PUT_ENTRY') {
+    return 'VIX 상승·옵션 RV20 확인 PUT 진입'
+  }
+  if (value === 'TARGET_2X') {
+    return '실제 체결가 2배 회수'
+  }
+  if (value === 'TARGET_10X') {
+    return '실제 체결가 10배 러너청산'
+  }
+  if (value === 'RV60_SLOPE10_REJECT_2X_EXIT') {
+    return '2배 확인 후 RV60·10분 기울기 미통과 러너청산'
+  }
   if (value === 'UNFILLED_ZERO_VALUE') {
     return '장 종료 미체결 잔량 0원 평가'
   }
@@ -93,23 +112,48 @@ export interface StrategyTradeSelection {
 
 interface StrategyTradeInspectorProps {
   selection?: StrategyTradeSelection | null
+  strategyVersion?: string
+  onStrategyChange?: (strategy: string) => void
+  allowedDates?: string[]
+  summaryOverride?: StrategyTradeRecordsResponse['summary']
 }
 
 export function StrategyTradeInspector({
   selection = null,
+  strategyVersion,
+  onStrategyChange,
+  allowedDates,
+  summaryOverride,
 }: StrategyTradeInspectorProps) {
-  const [strategy, setStrategy] = useState('S4-v0.2')
+  const [strategy, setStrategy] = useState(
+    strategyVersion ?? 'S4-v0.2',
+  )
   const [lossesOnly, setLossesOnly] = useState(true)
   const [data, setData] =
     useState<StrategyTradeRecordsResponse | null>(null)
   const [selectedRecordId, setSelectedRecordId] = useState('')
   const [bars, setBars] = useState<OptionBar[]>([])
+  const [marketContext, setMarketContext] =
+    useState<MarketContextResponse | null>(null)
+  const [marketContextLoading, setMarketContextLoading] = useState(false)
+  const [marketContextError, setMarketContextError] = useState('')
+  const [syncRange, setSyncRange] = useState<ChartTimeRange | null>(null)
+  const [syncCrosshairTime, setSyncCrosshairTime] = useState<number | null>(
+    null,
+  )
   const [selectedMarkerId, setSelectedMarkerId] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const sectionRef = useRef<HTMLElement>(null)
   const chartRef = useRef<HTMLDivElement>(null)
   const enabledMas = useMemo<Set<MaPeriod>>(() => new Set([5, 20]), [])
+
+  useEffect(() => {
+    if (!strategyVersion || strategyVersion === strategy) return
+    // 상위 전략 선택과 체결 차트의 전략을 동기화한다.
+    // oxlint-disable-next-line react/set-state-in-effect
+    setStrategy(strategyVersion)
+  }, [strategy, strategyVersion])
 
   useEffect(() => {
     if (!selection) return
@@ -165,9 +209,34 @@ export function StrategyTradeInspector({
     }
   }, [strategy, lossesOnly])
 
+  const allowedDateSet = useMemo(
+    () => (allowedDates ? new Set(allowedDates) : null),
+    [allowedDates],
+  )
+  const visibleRecords = useMemo(
+    () =>
+      (data?.records ?? []).filter(
+        (record) =>
+          allowedDateSet === null || allowedDateSet.has(record.date),
+      ),
+    [allowedDateSet, data],
+  )
+  const displayedSummary = summaryOverride ?? data?.summary
+
+  useEffect(() => {
+    if (!data) return
+    // 사용자 시드에서 실제 실행된 날짜만 선택 목록에 남긴다.
+    // oxlint-disable-next-line react/set-state-in-effect
+    setSelectedRecordId((current) =>
+      visibleRecords.some((record) => record.id === current)
+        ? current
+        : (visibleRecords[0]?.id ?? ''),
+    )
+  }, [data, visibleRecords])
+
   useEffect(() => {
     if (!selection || data?.strategyVersion !== selection.strategy) return
-    const candidates = data.records.filter(
+    const candidates = visibleRecords.filter(
       (record) =>
         record.date === selection.date &&
         (!selection.code || record.code === selection.code) &&
@@ -181,13 +250,13 @@ export function StrategyTradeInspector({
     // 외부에서 클릭한 날짜의 가장 큰 손실 캠페인을 선택한다.
     // oxlint-disable-next-line react/set-state-in-effect
     setSelectedRecordId(selected.id)
-  }, [data, selection])
+  }, [data, selection, visibleRecords])
 
   const selectedRecord = useMemo(
     () =>
-      data?.records.find((record) => record.id === selectedRecordId) ??
+      visibleRecords.find((record) => record.id === selectedRecordId) ??
       null,
-    [data, selectedRecordId],
+    [selectedRecordId, visibleRecords],
   )
 
   useEffect(() => {
@@ -272,6 +341,51 @@ export function StrategyTradeInspector({
       null,
     [selectedRecord],
   )
+
+  useEffect(() => {
+    if (!selectedRecord) {
+      // oxlint-disable-next-line react/set-state-in-effect
+      setMarketContext(null)
+      setMarketContextError('')
+      setMarketContextLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    let active = true
+    setMarketContextLoading(true)
+    setMarketContextError('')
+    setMarketContext(null)
+    setSyncRange(null)
+    setSyncCrosshairTime(null)
+    fetchMarketContext(
+      selectedRecord.date,
+      firstBuy?.minute ?? 930,
+      controller.signal,
+    )
+      .then((response) => {
+        if (active) setMarketContext(response)
+      })
+      .catch((reason: unknown) => {
+        if (
+          active &&
+          !(reason instanceof DOMException && reason.name === 'AbortError')
+        ) {
+          setMarketContextError(
+            reason instanceof Error
+              ? reason.message
+              : '현물·선물·VIX 시장상황 조회 실패',
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setMarketContextLoading(false)
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [firstBuy?.minute, selectedRecord])
+
   const chartPriceLines = useMemo(() => {
     const levels = selectedRecord?.strategyContext?.levels ?? []
     const maximumHigh = Math.max(
@@ -308,11 +422,34 @@ export function StrategyTradeInspector({
     ) {
       result.unshift({
         price: decisionBar.open,
-        color: '#f8fafc',
+        color: '#334155',
         title: '09:10 시가',
       })
     }
-    if (selectedRecord?.strategyContext && firstBuy) {
+    if (data?.strategyVersion.startsWith('S6-v0.') && firstBuy) {
+      const s6Levels = [
+        {
+          key: 'TARGET_2X' as const,
+          label: 'S6 2배 회수',
+          price: firstBuy.price * 2,
+        },
+        {
+          key: 'TARGET_10X' as const,
+          label: 'S6 10배 러너',
+          price: firstBuy.price * 10,
+        },
+      ]
+      s6Levels.forEach((level) => {
+        if (maximumHigh <= 0 || level.price <= maximumHigh * 1.15) {
+          result.push({
+            price: level.price,
+            color: STRATEGY_LEVEL_COLORS[level.key],
+            title: level.label,
+          })
+        }
+      })
+    }
+    if (firstBuy) {
       result.unshift({
         price: firstBuy.price,
         color: '#40dfc5',
@@ -320,21 +457,23 @@ export function StrategyTradeInspector({
       })
     }
     return result
-  }, [bars, decisionBar, firstBuy, selectedRecord])
+  }, [bars, data?.strategyVersion, decisionBar, firstBuy, selectedRecord])
   const selectedTrade =
     markerDetails.find((item) => item.id === selectedMarkerId)?.trade ?? null
   const worstRecords = useMemo(
     () =>
-      [...(data?.records ?? [])]
+      [...visibleRecords]
         .filter((record) => record.pnl < 0)
         .sort((left, right) => left.pnl - right.pnl)
         .slice(0, 15),
-    [data],
+    [visibleRecords],
   )
   const handleMarkerClick = useCallback((markerId: string) => {
     setSelectedMarkerId(markerId)
   }, [])
   const handleRecordClick = useCallback((recordId: string) => {
+    setSyncRange(null)
+    setSyncCrosshairTime(null)
     setSelectedRecordId(recordId)
     setSelectedMarkerId('')
     if (window.matchMedia('(max-width: 900px)').matches) {
@@ -347,6 +486,8 @@ export function StrategyTradeInspector({
     }
   }, [])
   const handleWorstRecordClick = useCallback((recordId: string) => {
+    setSyncRange(null)
+    setSyncCrosshairTime(null)
     setSelectedRecordId(recordId)
     setSelectedMarkerId('')
     requestAnimationFrame(() => {
@@ -356,6 +497,14 @@ export function StrategyTradeInspector({
       })
     })
   }, [])
+  const handleStrategyChange = useCallback(
+    (nextStrategy: string) => {
+      setStrategy(nextStrategy)
+      setLossesOnly(true)
+      onStrategyChange?.(nextStrategy)
+    },
+    [onStrategyChange],
+  )
 
   return (
     <section
@@ -367,8 +516,8 @@ export function StrategyTradeInspector({
         <div>
           <h3>손실 날짜별 실제 매수·매도 차트</h3>
           <p>
-            S3·S4·S5를 포함해 왼쪽 손실 날짜나 계좌곡선의 파란 손실
-            막대를 클릭하면 BUY·SELL 체결 위치가 표시됩니다.
+            S1~S5 모든 버전에서 손실 날짜나 계좌곡선의 파란 손실 막대를
+            클릭하면 BUY·SELL 체결 위치가 표시됩니다.
           </p>
         </div>
         <div className="strategy-trade-controls">
@@ -376,7 +525,9 @@ export function StrategyTradeInspector({
             <span>전략</span>
             <select
               value={strategy}
-              onChange={(event) => setStrategy(event.target.value)}
+              onChange={(event) =>
+                handleStrategyChange(event.target.value)
+              }
             >
               {(data?.strategies ?? [
                 {
@@ -401,7 +552,7 @@ export function StrategyTradeInspector({
         </div>
       </div>
 
-      {data && (
+      {data && displayedSummary && (
         <div className="strategy-trade-summary">
           <div>
             <small>선택 전략</small>
@@ -409,25 +560,26 @@ export function StrategyTradeInspector({
           </div>
           <div>
             <small>거래일 기준 승률</small>
-            <strong>{data.summary.winRatePct.toFixed(2)}%</strong>
+            <strong>{displayedSummary.winRatePct.toFixed(2)}%</strong>
           </div>
           <div>
             <small>수익 / 손실 / 보합</small>
             <strong>
-              {data.summary.profitableDays} / {data.summary.losingDays} /{' '}
-              {data.summary.breakEvenDays}일
+              {displayedSummary.profitableDays} /{' '}
+              {displayedSummary.losingDays} /{' '}
+              {displayedSummary.breakEvenDays}일
             </strong>
           </div>
           <div>
             <small>누적 순손익</small>
             <strong
               className={
-                data.summary.totalPnl >= 0
+                displayedSummary.totalPnl >= 0
                   ? 'pnl-positive'
                   : 'pnl-negative'
               }
             >
-              {money(data.summary.totalPnl, true)}
+              {money(displayedSummary.totalPnl, true)}
             </strong>
           </div>
         </div>
@@ -442,10 +594,7 @@ export function StrategyTradeInspector({
                 type="button"
                 key={item.version}
                 className={item.version === strategy ? 'active' : ''}
-                onClick={() => {
-                  setStrategy(item.version)
-                  setLossesOnly(true)
-                }}
+                onClick={() => handleStrategyChange(item.version)}
                 aria-label={`${item.version} 누적 순손익 ${money(
                   item.totalPnl,
                   true,
@@ -474,9 +623,11 @@ export function StrategyTradeInspector({
             <strong>
               {lossesOnly ? '손실 날짜 선택' : '거래 날짜 선택'}
             </strong>
-            <span>{loading ? '조회 중' : `${data?.count ?? 0}건`}</span>
+            <span>
+              {loading ? '조회 중' : `${visibleRecords.length}건`}
+            </span>
           </div>
-          {data?.records.map((record) => (
+          {visibleRecords.map((record) => (
             <button
               type="button"
               key={record.id}
@@ -499,7 +650,7 @@ export function StrategyTradeInspector({
               </small>
             </button>
           ))}
-          {!loading && data?.records.length === 0 && (
+          {!loading && visibleRecords.length === 0 && (
             <p className="empty-trades">조건에 맞는 거래가 없습니다.</p>
           )}
         </div>
@@ -520,12 +671,38 @@ export function StrategyTradeInspector({
                 </div>
               </div>
               <OptionChart
+                key={`option:${selectedRecord.id}`}
                 bars={bars}
                 enabledMas={enabledMas}
                 markers={markers}
                 priceLines={chartPriceLines}
                 onMarkerClick={handleMarkerClick}
+                syncRange={syncRange}
+                onSyncRangeChange={setSyncRange}
+                syncCrosshairTime={syncCrosshairTime}
+                onSyncCrosshairTimeChange={setSyncCrosshairTime}
+                showViewportControls
               />
+              {marketContextLoading && (
+                <div className="market-context-loading">
+                  현물·선물·VIX 시장상황을 불러오는 중입니다.
+                </div>
+              )}
+              {marketContextError && (
+                <div className="market-context-error">
+                  {marketContextError}
+                </div>
+              )}
+              {marketContext && (
+                <MarketContextChart
+                  key={`market:${selectedRecord.id}`}
+                  data={marketContext}
+                  tradeMarkers={markers}
+                  syncRange={syncRange}
+                  syncCrosshairTime={syncCrosshairTime}
+                  onSyncCrosshairTimeChange={setSyncCrosshairTime}
+                />
+              )}
               {selectedRecord.strategyContext && (
                 <div className="strategy-chart-levels">
                   <div className="strategy-entry-premium">
@@ -562,7 +739,10 @@ export function StrategyTradeInspector({
                             selectedRecord.strategyContext.confirmationMinute,
                           )}`
                         : data?.strategyVersion === 'S5-v0.5' ||
-                            data?.strategyVersion === 'S5-v0.6-10X'
+                            data?.strategyVersion === 'S5-v0.6-10X' ||
+                            data?.strategyVersion.startsWith('S5-v0.7') ||
+                            data?.strategyVersion.startsWith('S5-v0.8') ||
+                            data?.strategyVersion.startsWith('S5-v0.9')
                           ? ' · 09:29 미확인'
                           : ' · 09:30 미확인'}
                     </span>

@@ -46,20 +46,21 @@ export function BacktestEquityChart({
       width: container.clientWidth,
       height: 330,
       layout: {
-        background: { type: ColorType.Solid, color: '#0b1525' },
-        textColor: '#7d8ba2',
+        background: { type: ColorType.Solid, color: '#ffffff' },
+        textColor: '#475569',
         fontFamily: '"Pretendard Variable", "Segoe UI", sans-serif',
+        fontSize: 13,
       },
       grid: {
-        vertLines: { color: 'rgba(117, 139, 177, 0.07)' },
-        horzLines: { color: 'rgba(117, 139, 177, 0.07)' },
+        vertLines: { color: 'rgba(148, 163, 184, 0.16)' },
+        horzLines: { color: 'rgba(148, 163, 184, 0.2)' },
       },
       rightPriceScale: {
-        borderColor: 'rgba(117, 139, 177, 0.16)',
+        borderColor: '#cbd5e1',
         scaleMargins: { top: 0.08, bottom: 0.30 },
       },
       timeScale: {
-        borderColor: 'rgba(117, 139, 177, 0.16)',
+        borderColor: '#cbd5e1',
         rightOffset: 3,
         barSpacing: 7,
       },
@@ -70,9 +71,9 @@ export function BacktestEquityChart({
     })
 
     const equity = chart.addSeries(AreaSeries, {
-      lineColor: '#40dfc5',
-      topColor: 'rgba(64, 223, 197, 0.25)',
-      bottomColor: 'rgba(64, 223, 197, 0.01)',
+      lineColor: '#0f766e',
+      topColor: 'rgba(15, 118, 110, 0.2)',
+      bottomColor: 'rgba(15, 118, 110, 0.02)',
       lineWidth: 2,
       title: '계좌 잔고',
       priceLineVisible: false,
@@ -100,8 +101,8 @@ export function BacktestEquityChart({
         value: item.pnl,
         color:
           item.pnl >= 0
-            ? 'rgba(255, 102, 125, 0.52)'
-            : 'rgba(79, 147, 255, 0.48)',
+            ? 'rgba(220, 38, 38, 0.55)'
+            : 'rgba(37, 99, 235, 0.52)',
       })),
     )
 
