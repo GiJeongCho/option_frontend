@@ -31,8 +31,14 @@ import type {
 } from './types'
 import { bundledStrategyLogicDocument } from './strategyLogicDocuments'
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
+
+function apiUrl(path: string): string {
+  return `${API_BASE_URL}${path}`
+}
+
 async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, { signal })
+  const response = await fetch(apiUrl(path), { signal })
   if (!response.ok) {
     let message = `요청 실패 (${response.status})`
     try {
@@ -283,7 +289,7 @@ export async function fetchStrategyComparison(
     strategies: strategies.join(','),
   })
   const response = await fetch(
-    `/api/strategy-analysis/comparison?${query}`,
+    apiUrl(`/api/strategy-analysis/comparison?${query}`),
     { signal },
   )
   if (response.ok) {
@@ -355,7 +361,7 @@ export async function fetchStrategyLogic(
 ): Promise<StrategyLogicResponse> {
   const query = new URLSearchParams({ strategy })
   const response = await fetch(
-    `/api/strategy-analysis/logic?${query}`,
+    apiUrl(`/api/strategy-analysis/logic?${query}`),
     { signal },
   )
   if (response.ok) {
