@@ -1111,10 +1111,13 @@ select:focus {
   padding: 19px 20px 21px;
 }
 
-.table-scroll {
+.table-scroll,
+.analysis-table-wrap {
+  max-width: 100%;
   overflow-x: auto;
   border: 1px solid rgba(118, 141, 180, 0.1);
   border-radius: 9px;
+  -webkit-overflow-scrolling: touch;
 }
 
 .backtest-table {
@@ -4765,5 +4768,211 @@ select:focus {
 
   .strategy-logic-source {
     margin: 16px 18px 18px;
+  }
+}
+
+/* 소형 폰 (≤480px) 가독성 보정 */
+@media (max-width: 480px) {
+  .app-shell {
+    width: min(100% - 16px, 1720px);
+    padding: 16px 0 36px;
+  }
+
+  .app-header {
+    margin-bottom: 20px;
+  }
+
+  .app-header h1 {
+    font-size: 26px;
+  }
+
+  .app-header p {
+    font-size: 12.5px;
+  }
+
+  .page-nav button {
+    padding: 0 8px;
+    font-size: 10px;
+  }
+
+  .control-panel {
+    padding: 13px;
+    gap: 11px;
+  }
+
+  /* 2열로 남아 있던 조밀한 지표/카드 그리드를 1열로 */
+  .backtest-metrics,
+  .analysis-summary,
+  .seed-backtest-result,
+  .strategy-paper-metrics-grid,
+  .strategy-ranking-strip,
+  .strategy-version-summary,
+  .strategy-tail-cards,
+  .low-put-grid {
+    grid-template-columns: 1fr;
+  }
+
+  /* 1열 전환 시 열 구분선(세로줄) 제거 */
+  .backtest-metrics > div,
+  .analysis-summary > div,
+  .strategy-paper-metrics-grid > div,
+  .strategy-ranking-strip > div,
+  .strategy-version-summary article,
+  .seed-backtest-result > div {
+    border-right: 0;
+  }
+
+  /* 지표 수치가 좁은 화면에서 넘치지 않도록 */
+  .metric-strip strong {
+    font-size: 13px;
+  }
+
+  .metric-strip small {
+    font-size: 10px;
+  }
+
+  /* 차트 높이를 폰 화면에 맞게 축소 */
+  .chart-frame,
+  .chart-placeholder {
+    min-height: 300px;
+  }
+
+  .backtest-chart-wrap {
+    min-height: 240px;
+  }
+}
+
+/* ======================================================================
+   모바일 가독성·터치 보강 (추가분)
+   - 데스크톱(>780px)에는 영향 없음. 전부 모바일 구간에서만 동작.
+   ====================================================================== */
+
+/* 1) 페이지 전체가 옆으로 밀리는 가로 스크롤 방지.
+      넓은 표/차트는 각자의 스크롤 컨테이너 안에서만 가로 이동되도록 함. */
+@media (max-width: 780px) {
+  html,
+  body {
+    overflow-x: hidden;
+  }
+
+  .app-shell {
+    max-width: 100%;
+  }
+
+  /* 넓은 표는 페이지가 아니라 표 안에서만 가로 스크롤 */
+  .table-scroll,
+  .analysis-table-wrap,
+  .chain-table-scroll {
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* 2) 터치 영역 확대 + 입력 요소 글자 키우기 (손가락/노안 대응) */
+@media (max-width: 640px) {
+  .app-shell select,
+  .app-shell input[type='date'],
+  .app-shell input[type='text'],
+  .app-shell input[type='number'] {
+    min-height: 44px;
+    font-size: 15px; /* iOS 자동 확대(16px 미만) 방지 겸 가독성 */
+  }
+
+  .segmented,
+  .page-nav {
+    height: auto;
+    min-height: 44px;
+    flex-wrap: wrap;
+  }
+
+  .segmented button,
+  .page-nav button {
+    min-height: 38px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+
+  .ma-controls button,
+  .strategy-ranking-strip button,
+  .seed-preset-buttons button,
+  .strategy-version-shortcuts button,
+  .strategy-comparison-actions button,
+  .strategy-comparison-sortbar button,
+  .strategy-selector-toolbar button {
+    min-height: 40px;
+  }
+
+  .run-backtest,
+  .seed-backtest-run,
+  .period-reset {
+    min-height: 46px;
+    font-size: 14px;
+  }
+}
+
+/* 3) 8~9px 로 박혀 있던 깨알 글자를 폰에서 읽을 수 있는 크기로.
+      수치/제목은 더 키우고, 보조 캡션도 최소 11px 바닥을 보장. */
+@media (max-width: 640px) {
+  /* 보조 캡션/라벨류 최소 크기 바닥 */
+  .metric-strip small,
+  .backtest-metrics small,
+  .backtest-metrics span,
+  .analysis-summary small,
+  .analysis-summary span,
+  .strategy-version-summary small,
+  .strategy-version-summary span,
+  .strategy-paper-metrics-grid small,
+  .strategy-paper-metrics-grid span,
+  .strategy-tail-cards small,
+  .seed-backtest-result small,
+  .strategy-ranking-strip small,
+  .backtest-yearly-grid small,
+  .backtest-yearly-grid span,
+  .badges span,
+  .strategy-pills span {
+    font-size: 11px;
+  }
+
+  /* 핵심 수치는 확실히 크게 */
+  .metric-strip strong,
+  .backtest-metrics strong,
+  .analysis-summary strong,
+  .strategy-version-summary strong,
+  .strategy-paper-metrics-grid strong,
+  .strategy-tail-cards strong,
+  .seed-backtest-result strong {
+    font-size: 17px;
+  }
+
+  /* 섹션 제목 가독성 */
+  .card-header h2,
+  .backtest-subheader h3,
+  .analysis-section-header h3,
+  .loss-breakdown h3 {
+    font-size: 16px;
+  }
+
+  /* 본문 설명 문단 */
+  .app-shell p,
+  .strategy-note li span,
+  .backtest-rules ol {
+    font-size: 13px;
+    line-height: 1.6;
+  }
+}
+
+/* 4) 아주 작은 폰(≤480)에서 헤더/상태줄 정리 */
+@media (max-width: 480px) {
+  /* 상단 '거래일 수' 상태 박스는 숨겨져 있으므로 네비게이션을 꽉 차게 */
+  .page-nav {
+    width: 100%;
+  }
+
+  .page-nav button {
+    flex: 1;
+  }
+
+  /* 전략 로직 팝업이 화면을 꽉 채우도록 */
+  .strategy-logic-dialog {
+    border-radius: 12px;
   }
 }
