@@ -6,7 +6,8 @@ import {
   OptionChainPicker,
   type ContractView,
 } from './components/OptionChainPicker'
-import { OptionChart, type MaPeriod } from './components/OptionChart'
+import { OptionChart, MA_PERIODS, type MaPeriod } from './components/OptionChart'
+import { MultipleChartsPage } from './components/MultipleChartsPage'
 import { StrategyVersionPage } from './components/StrategyVersionPage'
 import { VolatilityChart } from './components/VolatilityChart'
 import type {
@@ -49,11 +50,13 @@ function isAbortError(error: unknown) {
 }
 
 function App() {
-  const [page, setPage] = useState<'dashboard' | 'strategy-analysis'>(() =>
-    window.location.hash === '#strategy-analysis'
-      ? 'strategy-analysis'
-      : 'dashboard',
-  )
+  const [page, setPage] = useState<
+    'dashboard' | 'strategy-analysis' | 'multiple-charts'
+  >(() => {
+    if (window.location.hash === '#strategy-analysis') return 'strategy-analysis'
+    if (window.location.hash === '#multiple-charts') return 'multiple-charts'
+    return 'dashboard'
+  })
   const [dates, setDates] = useState<string[]>([])
   const [selectedDate, setSelectedDate] = useState('')
   const [session, setSession] = useState<Session>('day')
@@ -73,11 +76,13 @@ function App() {
 
   useEffect(() => {
     const onHashChange = () => {
-      setPage(
-        window.location.hash === '#strategy-analysis'
-          ? 'strategy-analysis'
-          : 'dashboard',
-      )
+      if (window.location.hash === '#strategy-analysis') {
+        setPage('strategy-analysis')
+      } else if (window.location.hash === '#multiple-charts') {
+        setPage('multiple-charts')
+      } else {
+        setPage('dashboard')
+      }
     }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
@@ -209,9 +214,11 @@ function App() {
     })
   }
 
-  function navigate(nextPage: 'dashboard' | 'strategy-analysis') {
+  function navigate(
+    nextPage: 'dashboard' | 'strategy-analysis' | 'multiple-charts',
+  ) {
     window.location.hash =
-      nextPage === 'strategy-analysis' ? 'strategy-analysis' : ''
+      nextPage === 'dashboard' ? '' : nextPage
     setPage(nextPage)
   }
 
@@ -257,6 +264,13 @@ function App() {
               type="button"
             >
               전략별 분석
+            </button>
+            <button
+              className={page === 'multiple-charts' ? 'active' : ''}
+              onClick={() => navigate('multiple-charts')}
+              type="button"
+            >
+              배수별 만기일 차트
             </button>
           </nav>
           <div className="data-status">
@@ -382,7 +396,7 @@ function App() {
             </div>
             <div className="ma-controls">
               <span>이동평균</span>
-              {([5, 20, 60] as MaPeriod[]).map((period) => (
+              {MA_PERIODS.map((period) => (
                 <button
                   className={enabledMas.has(period) ? `ma-${period} active` : ''}
                   key={period}
@@ -481,6 +495,8 @@ function App() {
 
           <BacktestPanel />
         </>
+      ) : page === 'multiple-charts' ? (
+        <MultipleChartsPage />
       ) : (
         <StrategyVersionPage />
       )}

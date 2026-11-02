@@ -7,6 +7,8 @@ import type {
   ContractsResponse,
   DatesResponse,
   MarketContextResponse,
+  MultipleChartsContractsResponse,
+  MultipleChartsSummaryResponse,
   Session,
   StrategyAnalysisResponse,
   StrategyComparisonResponse,
@@ -125,6 +127,46 @@ export function fetchBacktestResult(
   if (endDate) query.set('endDate', endDate)
   return request<BacktestResultResponse>(
     `/api/backtest/result?${query}`,
+    signal,
+  )
+}
+
+export function fetchMultipleChartsSummary(
+  band: 'low' | 'premium',
+  signal?: AbortSignal,
+): Promise<MultipleChartsSummaryResponse> {
+  const query = new URLSearchParams({ band })
+  return request<MultipleChartsSummaryResponse>(
+    `/api/multiple-charts/summary?${query}`,
+    signal,
+  )
+}
+
+export function fetchMultipleChartsContracts(
+  params: {
+    multipleMin: number
+    multipleMax?: number | null
+    callPut?: 'ALL' | 'CALL' | 'PUT'
+    band?: 'low' | 'premium'
+    yearFrom?: string | null
+    yearTo?: string | null
+    limit?: number
+  },
+  signal?: AbortSignal,
+): Promise<MultipleChartsContractsResponse> {
+  const query = new URLSearchParams({
+    multipleMin: String(params.multipleMin),
+    callPut: params.callPut ?? 'ALL',
+    band: params.band ?? 'low',
+  })
+  if (params.multipleMax != null) {
+    query.set('multipleMax', String(params.multipleMax))
+  }
+  if (params.yearFrom) query.set('yearFrom', params.yearFrom)
+  if (params.yearTo) query.set('yearTo', params.yearTo)
+  if (params.limit) query.set('limit', String(params.limit))
+  return request<MultipleChartsContractsResponse>(
+    `/api/multiple-charts/contracts?${query}`,
     signal,
   )
 }

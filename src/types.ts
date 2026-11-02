@@ -31,6 +31,60 @@ export interface OptionBar {
   synthetic?: boolean
 }
 
+export interface MultipleChartContract {
+  expiryDate: string
+  year: string
+  code: string
+  name: string
+  callPut: 'CALL' | 'PUT'
+  strike: number | null
+  productKind: 'MONDAY' | 'THURSDAY'
+  series: string
+  maxMultiple: number
+  maxMultipleTime: number | null
+  maxMultipleBase: number | null
+  maxMultipleBaseTime: number | null
+  firstEligibleLow: number | null
+  firstEligibleTime: number | null
+  base2xTime: number | null
+  target2xTime: number | null
+  totalVolume: number | null
+}
+
+export interface MultipleChartsContractsResponse {
+  band: string
+  bandLabel: string
+  mode: 'union' | 'exact'
+  multipleMin: number
+  multipleMax: number | null
+  callPut: 'ALL' | 'CALL' | 'PUT'
+  yearFrom: string | null
+  yearTo: string | null
+  contractCount: number
+  expiryDayCount: number
+  truncated: boolean
+  contracts: MultipleChartContract[]
+}
+
+export interface MultipleChartsRungStat {
+  multiple: number
+  upperExclusive: number | null
+  unionContractCount: number
+  unionExpiryDayCount: number
+  exactContractCount: number
+  exactExpiryDayCount: number
+}
+
+export interface MultipleChartsSummaryResponse {
+  band: string
+  bandLabel: string
+  totalContracts: number
+  totalExpiryDays: number
+  years: string[]
+  standardRungs: MultipleChartsRungStat[]
+  bands: { key: string; label: string }[]
+}
+
 export interface VolatilityBar {
   date: string
   open: number

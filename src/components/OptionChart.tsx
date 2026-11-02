@@ -14,13 +14,20 @@ import {
 } from 'lightweight-charts'
 import type { OptionBar } from '../types'
 
-const MA_CONFIG = {
-  5: { color: '#ca8a04', title: 'MA 5' },
-  20: { color: '#0284c7', title: 'MA 20' },
-  60: { color: '#9333ea', title: 'MA 60' },
+// 전 차트 공통 이동평균 색상 규칙:
+// MA5 검정 · MA20 빨강 · MA60 초록 · MA120 주황 · MA240 연한보라 · MA480 파랑
+export const MA_CONFIG = {
+  5: { color: '#000000', title: 'MA 5' },
+  20: { color: '#dc2626', title: 'MA 20' },
+  60: { color: '#16a34a', title: 'MA 60' },
+  120: { color: '#f97316', title: 'MA 120' },
+  240: { color: '#c4b5fd', title: 'MA 240' },
+  480: { color: '#2563eb', title: 'MA 480' },
 } as const
 
 export type MaPeriod = keyof typeof MA_CONFIG
+
+export const MA_PERIODS: readonly MaPeriod[] = [5, 20, 60, 120, 240, 480]
 
 const KST_TIME_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul',
@@ -245,7 +252,7 @@ export function OptionChart({
       })),
     )
 
-    for (const period of [5, 20, 60] as MaPeriod[]) {
+    for (const period of MA_PERIODS) {
       if (!enabledMas.has(period)) continue
       const config = MA_CONFIG[period]
       const series = chart.addSeries(LineSeries, {
