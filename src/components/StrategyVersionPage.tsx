@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react'
 import {
   fetchStrategyComparison,
@@ -22,6 +23,7 @@ import type {
   StrategyVersionDetailResponse,
 } from '../types'
 import { BacktestEquityChart } from './BacktestEquityChart'
+import { StrategyPeriodReturnChart } from './StrategyPeriodReturnChart'
 import { StrategyComparisonChart } from './StrategyComparisonChart'
 import {
   StrategyTradeInspector,
@@ -35,6 +37,8 @@ const EXIT_LABELS: Record<string, string> = {
   TARGET_10X: '10배 러너청산',
   RV60_SLOPE10_REJECT_2X_EXIT: '2배 후 RV60 조건 미통과 청산',
   TARGET_2X_ALL: '2배 전량청산',
+  TARGET_3X_ALL: '3배 전량청산',
+  TARGET_4X_ALL: '4배 전량청산',
   TARGET_10X_ALL: '10배 전량청산',
   EXPECTED_PEAK_3_9076X_ALL: '기대값 3.907583배',
   NO_1_5X_09_30_EXIT: '09:30 1.5배 미확인',
@@ -44,6 +48,11 @@ const EXIT_LABELS: Record<string, string> = {
   DAILY_LOSS_STOP: '당일 손실 제한',
   P0_TARGET_2X: 'P0 기준 2배',
   RECOVER_THEN_TRAIL_25PCT: '원금회수 후 추적',
+  STOP_HALF: 'P0 절반 손절',
+  SETTLE: '만기결제',
+  TIME_EXIT: '15:15 시간청산',
+  PAIR_ENTRY_BELOW_P0: 'P0 하회 진입',
+  PAIR_ENTRY_MA120_CROSS: '120선 돌파 진입',
   OPEN_OR_UNRESOLVED: '청산 기록 없음',
 }
 
@@ -80,6 +89,16 @@ const STRATEGY_FAMILY_THEMES: Record<
     label: '시장·옵션 변동성 필터형',
     summary:
       'VIX 장기 기울기와 옵션 실현변동성으로 PUT을 선별해 2배 원금회수와 10배 꼬리수익을 결합합니다.',
+  },
+  S7: {
+    label: '국면 듀얼 슬리브형',
+    summary:
+      '전일 변동성 국면에서 안정(사다리)과 복권(10배) 슬리브를 함께 운용하는 조합 전략입니다.',
+  },
+  S8: {
+    label: '하프컷 리버스(Half-Cut Reverse)',
+    summary:
+      '한쪽이 먼저 반토막(half-cut) 나면 반대편(reverse)을 사다리로 매수하고 진입가 n배(v0.2=2·v0.3=3·v0.4=4)에 전량 익절합니다.',
   },
 }
 
@@ -122,43 +141,166 @@ function isAbortError(error: unknown) {
   return error instanceof DOMException && error.name === 'AbortError'
 }
 
+// `**굵게**` 와 `` `코드` `` 인라인 마크다운을 React 노드로 변환
+function renderInline(text: string): ReactNode[] {
+  const nodes: ReactNode[] = []
+  const regex = /\*\*([^*]+)\*\*|`([^`]+)`/g
+  let lastIndex = 0
+  let key = 0
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index))
+    }
+    if (match[1] !== undefined) {
+      nodes.push(<strong key={key++}>{match[1]}</strong>)
+    } else if (match[2] !== undefined) {
+      nodes.push(<code key={key++}>{match[2]}</code>)
+    }
+    lastIndex = regex.lastIndex
+  }
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex))
+  }
+  return nodes
+}
+
+const isTableRow = (line: string): boolean =>
+  line.startsWith('|') && line.endsWith('|') && line.length > 1
+
+const isTableSeparator = (line: string): boolean =>
+  isTableRow(line) &&
+  line.includes('-') &&
+  line.replace(/[|\-:\s]/g, '') === ''
+
+const splitTableCells = (line: string): string[] =>
+  line
+    .slice(1, -1)
+    .split('|')
+    .map((cell) => cell.trim())
+
 function StrategyLogicDocument({ content }: { content: string }) {
-  return (
-    <div className="strategy-logic-document">
-      {content.split(/\r?\n/).map((rawLine, index) => {
-        const line = rawLine.trim()
-        if (!line) {
-          return <div className="logic-document-space" key={index} />
-        }
-        const heading = line.match(/^(#{1,4})\s+(.+)$/)
-        if (heading) {
-          const Heading = heading[1].length <= 2 ? 'h3' : 'h4'
-          return <Heading key={index}>{heading[2]}</Heading>
-        }
-        if (line.startsWith('> ')) {
-          return <blockquote key={index}>{line.slice(2)}</blockquote>
-        }
-        const ordered = line.match(/^(\d+)\.\s+(.+)$/)
-        if (ordered) {
-          return (
-            <p className="logic-document-list-item" key={index}>
-              <b>{ordered[1]}.</b>
-              <span>{ordered[2]}</span>
-            </p>
-          )
-        }
-        if (line.startsWith('- ')) {
-          return (
-            <p className="logic-document-list-item" key={index}>
-              <b>•</b>
-              <span>{line.slice(2)}</span>
-            </p>
-          )
-        }
-        return <p key={index}>{line}</p>
-      })}
-    </div>
-  )
+  const lines = content.split(/\r?\n/)
+  const blocks: ReactNode[] = []
+  let index = 0
+  let key = 0
+
+  while (index < lines.length) {
+    const line = lines[index].trim()
+
+    // 표: 헤더 행 + 구분행(---) 이 이어지면 블록으로 묶어 렌더
+    if (
+      isTableRow(line) &&
+      index + 1 < lines.length &&
+      isTableSeparator(lines[index + 1].trim())
+    ) {
+      const header = splitTableCells(line)
+      const alignments = splitTableCells(lines[index + 1].trim()).map(
+        (cell) => {
+          const right = cell.endsWith(':')
+          const left = cell.startsWith(':')
+          if (right && !left) return 'right'
+          if (left && right) return 'center'
+          return 'left'
+        },
+      )
+      index += 2
+      const rows: string[][] = []
+      while (index < lines.length && isTableRow(lines[index].trim())) {
+        rows.push(splitTableCells(lines[index].trim()))
+        index += 1
+      }
+      blocks.push(
+        <div className="logic-document-table-wrap" key={key++}>
+          <table className="logic-document-table">
+            <thead>
+              <tr>
+                {header.map((cell, cellIndex) => (
+                  <th
+                    key={cellIndex}
+                    style={{ textAlign: alignments[cellIndex] ?? 'left' }}
+                  >
+                    {renderInline(cell)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((cells, rowIndex) => (
+                <tr key={rowIndex}>
+                  {cells.map((cell, cellIndex) => (
+                    <td
+                      key={cellIndex}
+                      style={{ textAlign: alignments[cellIndex] ?? 'left' }}
+                    >
+                      {renderInline(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      )
+      continue
+    }
+
+    if (!line) {
+      blocks.push(<div className="logic-document-space" key={key++} />)
+      index += 1
+      continue
+    }
+
+    const heading = line.match(/^(#{1,4})\s+(.+)$/)
+    if (heading) {
+      const headingNodes = renderInline(heading[2])
+      blocks.push(
+        heading[1].length <= 2 ? (
+          <h3 key={key++}>{headingNodes}</h3>
+        ) : (
+          <h4 key={key++}>{headingNodes}</h4>
+        ),
+      )
+      index += 1
+      continue
+    }
+
+    if (line.startsWith('> ')) {
+      blocks.push(
+        <blockquote key={key++}>{renderInline(line.slice(2))}</blockquote>,
+      )
+      index += 1
+      continue
+    }
+
+    const ordered = line.match(/^(\d+)\.\s+(.+)$/)
+    if (ordered) {
+      blocks.push(
+        <p className="logic-document-list-item" key={key++}>
+          <b>{ordered[1]}.</b>
+          <span>{renderInline(ordered[2])}</span>
+        </p>,
+      )
+      index += 1
+      continue
+    }
+
+    if (line.startsWith('- ')) {
+      blocks.push(
+        <p className="logic-document-list-item" key={key++}>
+          <b>•</b>
+          <span>{renderInline(line.slice(2))}</span>
+        </p>,
+      )
+      index += 1
+      continue
+    }
+
+    blocks.push(<p key={key++}>{renderInline(line)}</p>)
+    index += 1
+  }
+
+  return <div className="strategy-logic-document">{blocks}</div>
 }
 
 export function StrategyVersionPage() {
@@ -183,6 +325,7 @@ export function StrategyVersionPage() {
   >('return')
   const [detail, setDetail] =
     useState<StrategyVersionDetailResponse | null>(null)
+  const [selectedYear, setSelectedYear] = useState<string>('ALL')
   const [performance, setPerformance] =
     useState<StrategyPerformanceMetricsResponse | null>(null)
   const [catalogError, setCatalogError] = useState('')
@@ -221,11 +364,20 @@ export function StrategyVersionPage() {
     return () => controller.abort()
   }, [])
 
+  // 전략을 바꾸면 기간(연도) 선택을 전체로 초기화
+  useEffect(() => {
+    setSelectedYear('ALL')
+  }, [selectedVersion])
+
   useEffect(() => {
     if (!selectedVersion) return
     const controller = new AbortController()
     Promise.all([
-      fetchStrategyVersionDetail(selectedVersion, controller.signal),
+      fetchStrategyVersionDetail(
+        selectedVersion,
+        controller.signal,
+        selectedYear === 'ALL' ? null : selectedYear,
+      ),
       fetchStrategyPerformanceMetrics(selectedVersion, controller.signal),
     ])
       .then(([detailResponse, performanceResponse]) => {
@@ -242,7 +394,7 @@ export function StrategyVersionPage() {
         }
       })
     return () => controller.abort()
-  }, [selectedVersion])
+  }, [selectedVersion, selectedYear])
 
   const comparisonKey = comparedVersions.join(',')
   useEffect(() => {
@@ -507,6 +659,10 @@ export function StrategyVersionPage() {
     ) ?? -1) + 1
   const activeSummary = seedBacktest?.summary ?? detail?.summary
   const activeDaily = seedBacktest?.daily ?? detail?.daily ?? []
+  const periodLabel =
+    seedBacktest || selectedYear === 'ALL'
+      ? '전체기간'
+      : `${selectedYear}년`
   const activePerformance =
     seedBacktest?.performanceMetrics ?? performance
   const activeMonthlyLosses =
@@ -1152,6 +1308,31 @@ export function StrategyVersionPage() {
 
       {detail && activeSummary && (
         <>
+          {detail.availableYears && detail.availableYears.length > 0 && (
+            <section className="strategy-version-period-filter">
+              <label htmlFor="strategy-version-year">기간(연도)</label>
+              <select
+                id="strategy-version-year"
+                value={selectedYear}
+                disabled={Boolean(seedBacktest)}
+                onChange={(event) => setSelectedYear(event.target.value)}
+              >
+                <option value="ALL">전체기간</option>
+                {detail.availableYears.map((yearOption) => (
+                  <option key={yearOption} value={yearOption}>
+                    {yearOption}년
+                  </option>
+                ))}
+              </select>
+              <span>
+                {seedBacktest
+                  ? '사용자 시드 재실행은 전체기간 기준입니다.'
+                  : selectedYear === 'ALL'
+                    ? '전체기간 기준으로 모든 지표·차트를 계산합니다.'
+                    : `${selectedYear}년만 시드 대비로 재기준화하여 계산합니다.`}
+              </span>
+            </section>
+          )}
           <section className="strategy-version-summary">
             <article
               className={
@@ -1212,13 +1393,16 @@ export function StrategyVersionPage() {
           <section className="analysis-equity strategy-selected-equity">
             <div className="analysis-section-header">
               <div>
-                <h3>{detail.strategyVersion} 누적 손익·계좌곡선</h3>
+                <h3>
+                  {detail.strategyVersion} {periodLabel} 누적수익률·계좌곡선
+                </h3>
                 <p>
                   {seedBacktest
                     ? `${(seedBacktest.initialCash / 10_000).toLocaleString('ko-KR')}만원 시드 재실행 결과입니다. `
                     : '원본 시드 결과입니다. '}
-                  초록 영역은 계좌 잔고, 하단 막대는 만기일별 손익입니다.
-                  파란 손실 막대를 누르면 해당 날짜 체결 차트로 이동합니다.
+                  {periodLabel}을 누적으로 측정합니다. 초록 영역은 계좌 잔고,
+                  하단 막대는 만기일별 손익입니다. 파란 손실 막대를 누르면 해당
+                  날짜 체결 차트로 이동합니다.
                 </p>
               </div>
               {seedBacktest ? (
@@ -1237,6 +1421,24 @@ export function StrategyVersionPage() {
             <BacktestEquityChart
               daily={activeDaily}
               onLossDayClick={inspectDate}
+            />
+          </section>
+
+          <section className="analysis-equity strategy-selected-period">
+            <div className="analysis-section-header">
+              <div>
+                <h3>{detail.strategyVersion} 단일기간(연도별) 수익률</h3>
+                <p>
+                  각 연도를 독립적으로 측정해 시드(
+                  {(activeSummary.initialCash / 10_000).toLocaleString('ko-KR')}
+                  만원) 대비 수익률(%)을 표시합니다. 전체기간 누적으로는
+                  가려지는 국면(연도)별 편차·손실 구간을 확인합니다.
+                </p>
+              </div>
+            </div>
+            <StrategyPeriodReturnChart
+              daily={activeDaily}
+              initialCash={activeSummary.initialCash}
             />
           </section>
 

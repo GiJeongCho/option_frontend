@@ -29,6 +29,65 @@ export interface OptionBar {
   close: number
   volume: number
   synthetic?: boolean
+  tradingDate?: string
+}
+
+export interface OptionSeriesBarsResponse {
+  expiryDate: string
+  code: string
+  series: string
+  name: string
+  callPut: string
+  strike: number | null
+  tradingDates: string[]
+  bars: OptionBar[]
+}
+
+export interface PairVariantSummary {
+  pnl: number
+  win_days: number
+  loss_days: number
+  trade_days: number
+  win_rate_pct: number
+  return_pct: number
+}
+
+export interface PairPosition {
+  code: string
+  call_put: string
+  p0: number
+  fill_minute: number
+  fill_price: number
+  qty: number
+  buy_cost: number
+  branch: string
+  pnl_settle: number
+}
+
+export interface PairDaily {
+  date: string
+  product_kind: string
+  series: string
+  call_halved: boolean
+  put_halved: boolean
+  status: string
+  invested: number
+  pnl: Record<string, number>
+  positions: PairPosition[]
+}
+
+export interface PairStrategyResponse {
+  strategy: string
+  year: string
+  expiry_days: number
+  total_positions: number
+  status_count: Record<string, number>
+  branch_count: Record<string, number>
+  branch_pnl_settle: Record<string, number>
+  initial_cash: number
+  summary: Record<string, PairVariantSummary>
+  by_year: Record<string, Record<string, PairVariantSummary>>
+  daily: PairDaily[]
 }
 
 export interface MultipleChartContract {
@@ -1651,6 +1710,8 @@ export interface StrategyVersionDetailResponse {
   strategyVersion: string
   strategyLabel: string
   metadata: StrategyVersionMetadata
+  availableYears?: string[]
+  selectedYear?: string | null
   summary: StrategyVersionSummary
   ranking: {
     returnRank: number

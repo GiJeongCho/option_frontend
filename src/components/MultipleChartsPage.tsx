@@ -11,6 +11,7 @@ import {
   fetchBars,
   fetchMultipleChartsContracts,
   fetchMultipleChartsSummary,
+  fetchOptionSeriesBars,
 } from '../api'
 import {
   MA_CONFIG,
@@ -35,11 +36,80 @@ const KST_TIME_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
   hourCycle: 'h23',
 })
 
+const KST_WEEK_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
 function kstTimeLabel(time: Time) {
   if (typeof time === 'number') {
     return KST_TIME_FORMATTER.format(new Date(time * 1000))
   }
   return String(time)
+}
+
+function kstWeekLabel(time: Time) {
+  if (typeof time === 'number') {
+    return KST_WEEK_FORMATTER.format(new Date(time * 1000))
+  }
+  return String(time)
+}
+
+// 상장일~만기 연속 차트의 야간 갭 제거: 각 거래일 시가를 전일 종가에 맞춰
+// 이후 모든 봉을 비례(승법) 보정한다. 하루 안에서는 모양이 보존된다.
+function gapAdjustBars(bars: OptionBar[]): OptionBar[] {
+  if (bars.length === 0) return bars
+  let factor = 1
+  let prevAdjClose: number | null = null
+  let prevDate: string | undefined
+  const out: OptionBar[] = []
+  for (const bar of bars) {
+    if (
+      prevDate !== undefined &&
+      bar.tradingDate !== prevDate &&
+      prevAdjClose != null &&
+      bar.open > 0
+    ) {
+      factor = prevAdjClose / bar.open
+    }
+    out.push({
+      ...bar,
+      open: bar.open * factor,
+      high: bar.high * factor,
+      low: bar.low * factor,
+      close: bar.close * factor,
+    })
+    prevAdjClose = out[out.length - 1].close
+    prevDate = bar.tradingDate
+  }
+  return out
+}
+
+// 만기일 바로 전 거래일(전날)부터 만기일(당일)까지의 봉만 남긴다. 시리즈 봉에는
+// 상장일~만기까지 모든 거래일이 들어 있으므로, 만기일보다 앞선 거래일 중 가장 늦은
+// 날짜(=전날)를 찾아 전날~만기일 구간을 반환한다. 전날이 아예 없으면 만기일 당일만
+// 남으므로, 전날이 "이어붙지 않는" 계약은 하루치만 보여 차이가 드러난다.
+function priorDayToExpiryBars(
+  bars: OptionBar[],
+  expiryDate: string,
+): OptionBar[] {
+  const priorDates = bars
+    .map((bar) => bar.tradingDate)
+    .filter((date) => date !== undefined && date < expiryDate) as string[]
+  const priorDay =
+    priorDates.length > 0
+      ? priorDates.reduce((a, b) => (a > b ? a : b))
+      : expiryDate
+  return bars.filter(
+    (bar) =>
+      bar.tradingDate !== undefined &&
+      bar.tradingDate >= priorDay &&
+      bar.tradingDate <= expiryDate,
+  )
 }
 
 function formatDate(value: string) {
@@ -82,22 +152,50 @@ async function loadBars(
   return response.bars
 }
 
-interface CompactChartProps {
-  bars: OptionBar[]
-  enabledMas: Set<MaPeriod>
-  entryPrice: number | null
+const weekBarsCache = new Map<string, OptionBar[]>()
+
+async function loadSeriesBars(
+  date: string,
+  code: string,
+  signal?: AbortSignal,
+): Promise<OptionBar[]> {
+  const key = `${date}:${code}`
+  const cached = weekBarsCache.get(key)
+  if (cached) return cached
+  const response = await fetchOptionSeriesBars(date, code, signal)
+  weekBarsCache.set(key, response.bars)
+  return response.bars
 }
 
-function CompactChart({ bars, enabledMas, entryPrice }: CompactChartProps) {
+interface CompactChartProps {
+  bars: OptionBar[]
+  // 이동평균 계산용 배열. 전날 이전 봉까지 포함한 긴 배열을 넘기면 MA가 화면
+  // 첫 봉(전날)부터 이미 워밍업돼 보인다. 생략하면 bars로 계산한다.
+  maBars?: OptionBar[]
+  enabledMas: Set<MaPeriod>
+  entryPrice: number | null
+  height?: number
+  weekMode?: boolean
+}
+
+function CompactChart({
+  bars,
+  maBars,
+  enabledMas,
+  entryPrice,
+  height = 200,
+  weekMode = false,
+}: CompactChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const container = containerRef.current
     if (!container || bars.length === 0) return
 
+    const timeLabel = weekMode ? kstWeekLabel : kstTimeLabel
     const chart = createChart(container, {
       width: container.clientWidth,
-      height: 200,
+      height,
       layout: {
         background: { type: ColorType.Solid, color: '#ffffff' },
         textColor: '#64748b',
@@ -112,13 +210,13 @@ function CompactChart({ bars, enabledMas, entryPrice }: CompactChartProps) {
         borderColor: '#e2e8f0',
         timeVisible: true,
         secondsVisible: false,
-        tickMarkFormatter: (time: Time) => kstTimeLabel(time),
+        tickMarkFormatter: (time: Time) => timeLabel(time),
       },
-      handleScroll: false,
-      handleScale: false,
+      handleScroll: weekMode,
+      handleScale: weekMode,
       localization: {
         priceFormatter: (price: number) => price.toFixed(2),
-        timeFormatter: (time: Time) => kstTimeLabel(time),
+        timeFormatter: (time: Time) => timeLabel(time),
       },
     })
 
@@ -152,6 +250,11 @@ function CompactChart({ bars, enabledMas, entryPrice }: CompactChartProps) {
       })
     }
 
+    // MA는 (전날 이전 워밍업을 포함한) maBars로 계산하되, 표시는 현재 화면
+    // 구간(bars)만큼만 남긴다. 그래야 120선 등 긴 이평도 전날 첫 봉부터 보인다.
+    const maSource = maBars ?? bars
+    const displayStart = bars[0]?.time ?? 0
+    const displayEnd = bars[bars.length - 1]?.time ?? 0
     for (const period of MA_PERIODS) {
       if (!enabledMas.has(period)) continue
       const config = MA_CONFIG[period]
@@ -162,7 +265,12 @@ function CompactChart({ bars, enabledMas, entryPrice }: CompactChartProps) {
         lastValueVisible: false,
         crosshairMarkerVisible: false,
       })
-      series.setData(movingAverage(bars, period))
+      series.setData(
+        movingAverage(maSource, period).filter((point) => {
+          const t = point.time as number
+          return t >= displayStart && t <= displayEnd
+        }),
+      )
     }
 
     chart.timeScale().fitContent()
@@ -176,18 +284,89 @@ function CompactChart({ bars, enabledMas, entryPrice }: CompactChartProps) {
       observer.disconnect()
       chart.remove()
     }
-  }, [bars, enabledMas, entryPrice])
+  }, [bars, maBars, enabledMas, entryPrice, height, weekMode])
 
   return <div className="multiple-mini-chart" ref={containerRef} />
+}
+
+// 만기일 전날~당일 구간을 원본(갭 있음)·갭보정 두 가지로 나란히 보여준다.
+interface DualExpiryChartsProps {
+  bars: OptionBar[]
+  expiryDate: string
+  enabledMas: Set<MaPeriod>
+  height?: number
+}
+
+function DualExpiryCharts({
+  bars,
+  expiryDate,
+  enabledMas,
+  height = 170,
+}: DualExpiryChartsProps) {
+  // 갭보정은 상장일~만기 전체 series(야간 제외 day 분봉)에 적용해 하루 경계마다
+  // 전일 종가에 시가를 맞춘다. 이렇게 하면 전체 구간이 같은 배율이라, 전날~당일만
+  // 잘라도 모양이 보존되고 이평 워밍업 봉도 같은 배율로 이어진다.
+  const gapFull = useMemo(() => gapAdjustBars(bars), [bars])
+  const rawWindow = useMemo(
+    () => priorDayToExpiryBars(bars, expiryDate),
+    [bars, expiryDate],
+  )
+  const gapWindow = useMemo(
+    () => priorDayToExpiryBars(gapFull, expiryDate),
+    [gapFull, expiryDate],
+  )
+
+  if (rawWindow.length === 0) {
+    return (
+      <div className="multiple-card-placeholder">만기일 전날~당일 데이터 없음</div>
+    )
+  }
+
+  return (
+    <div className="multiple-dual-charts">
+      <div className="dual-chart-block">
+        <span className="dual-chart-label">배수별 만기일 차트</span>
+        <CompactChart
+          bars={rawWindow}
+          maBars={bars}
+          enabledMas={enabledMas}
+          entryPrice={null}
+          height={height}
+          weekMode
+        />
+      </div>
+      <div className="dual-chart-block">
+        <span className="dual-chart-label">배수별 만기일 차트 (갭보정)</span>
+        <CompactChart
+          bars={gapWindow}
+          maBars={gapFull}
+          enabledMas={enabledMas}
+          entryPrice={null}
+          height={height}
+          weekMode
+        />
+      </div>
+    </div>
+  )
 }
 
 interface ContractCardProps {
   contract: MultipleChartContract
   enabledMas: Set<MaPeriod>
   onOpen: (contract: MultipleChartContract) => void
+  weekMode?: boolean
+  gapAdjust?: boolean
+  priorToExpiry?: boolean
 }
 
-function ContractCard({ contract, enabledMas, onOpen }: ContractCardProps) {
+function ContractCard({
+  contract,
+  enabledMas,
+  onOpen,
+  weekMode = false,
+  gapAdjust = false,
+  priorToExpiry = false,
+}: ContractCardProps) {
   const cardRef = useRef<HTMLButtonElement>(null)
   const [visible, setVisible] = useState(false)
   const [bars, setBars] = useState<OptionBar[] | null>(null)
@@ -212,7 +391,8 @@ function ContractCard({ contract, enabledMas, onOpen }: ContractCardProps) {
   useEffect(() => {
     if (!visible) return
     const controller = new AbortController()
-    loadBars(contract.expiryDate, contract.code, controller.signal)
+    const loader = weekMode || priorToExpiry ? loadSeriesBars : loadBars
+    loader(contract.expiryDate, contract.code, controller.signal)
       .then((loaded) => setBars(loaded))
       .catch((reason: unknown) => {
         if (!isAbortError(reason)) {
@@ -220,7 +400,13 @@ function ContractCard({ contract, enabledMas, onOpen }: ContractCardProps) {
         }
       })
     return () => controller.abort()
-  }, [visible, contract.expiryDate, contract.code])
+  }, [visible, contract.expiryDate, contract.code, weekMode, priorToExpiry])
+
+  const chartBars = useMemo(() => {
+    if (!bars) return bars
+    if (weekMode && gapAdjust) return gapAdjustBars(bars)
+    return bars
+  }, [bars, weekMode, gapAdjust])
 
   return (
     <button
@@ -241,14 +427,31 @@ function ContractCard({ contract, enabledMas, onOpen }: ContractCardProps) {
           <small>행사가 {contract.strike ?? '—'}</small>
         </div>
       </div>
-      <div className="multiple-card-chart">
+      <div
+        className={`multiple-card-chart${priorToExpiry ? ' is-dual' : ''}`}
+      >
         {error ? (
           <div className="multiple-card-placeholder">{error}</div>
-        ) : bars && bars.length ? (
+        ) : priorToExpiry ? (
+          bars ? (
+            <DualExpiryCharts
+              bars={bars}
+              enabledMas={enabledMas}
+              expiryDate={contract.expiryDate}
+            />
+          ) : (
+            <div className="multiple-card-placeholder">
+              {visible ? '분봉 로딩 중…' : '스크롤하면 표시'}
+            </div>
+          )
+        ) : chartBars && chartBars.length ? (
           <CompactChart
-            bars={bars}
+            bars={chartBars}
             enabledMas={enabledMas}
-            entryPrice={contract.firstEligibleLow}
+            entryPrice={
+              weekMode && gapAdjust ? null : contract.firstEligibleLow
+            }
+            weekMode={weekMode}
           />
         ) : (
           <div className="multiple-card-placeholder">
@@ -268,9 +471,18 @@ function ContractCard({ contract, enabledMas, onOpen }: ContractCardProps) {
 interface DetailModalProps {
   contract: MultipleChartContract
   onClose: () => void
+  weekMode?: boolean
+  gapAdjust?: boolean
+  priorToExpiry?: boolean
 }
 
-function DetailModal({ contract, onClose }: DetailModalProps) {
+function DetailModal({
+  contract,
+  onClose,
+  weekMode = false,
+  gapAdjust = false,
+  priorToExpiry = false,
+}: DetailModalProps) {
   const [bars, setBars] = useState<OptionBar[] | null>(null)
   const [error, setError] = useState('')
   const [enabledMas, setEnabledMas] = useState<Set<MaPeriod>>(
@@ -279,7 +491,8 @@ function DetailModal({ contract, onClose }: DetailModalProps) {
 
   useEffect(() => {
     const controller = new AbortController()
-    loadBars(contract.expiryDate, contract.code, controller.signal)
+    const loader = weekMode || priorToExpiry ? loadSeriesBars : loadBars
+    loader(contract.expiryDate, contract.code, controller.signal)
       .then((loaded) => setBars(loaded))
       .catch((reason: unknown) => {
         if (!isAbortError(reason)) {
@@ -287,7 +500,13 @@ function DetailModal({ contract, onClose }: DetailModalProps) {
         }
       })
     return () => controller.abort()
-  }, [contract.expiryDate, contract.code])
+  }, [contract.expiryDate, contract.code, weekMode, priorToExpiry])
+
+  const chartBars = useMemo(() => {
+    if (!bars) return bars
+    if (weekMode && gapAdjust) return gapAdjustBars(bars)
+    return bars
+  }, [bars, weekMode, gapAdjust])
 
   function toggleMa(period: MaPeriod) {
     setEnabledMas((current) => {
@@ -348,13 +567,34 @@ function DetailModal({ contract, onClose }: DetailModalProps) {
         <div className="multiple-modal-chart">
           {error ? (
             <div className="multiple-card-placeholder">{error}</div>
-          ) : bars && bars.length ? (
-            <OptionChart
-              bars={bars}
-              enabledMas={enabledMas}
-              priceLines={priceLines}
-              showViewportControls
-            />
+          ) : priorToExpiry ? (
+            bars ? (
+              <DualExpiryCharts
+                bars={bars}
+                enabledMas={enabledMas}
+                expiryDate={contract.expiryDate}
+                height={300}
+              />
+            ) : (
+              <div className="multiple-card-placeholder">분봉 로딩 중…</div>
+            )
+          ) : chartBars && chartBars.length ? (
+            weekMode ? (
+              <CompactChart
+                bars={chartBars}
+                enabledMas={enabledMas}
+                entryPrice={gapAdjust ? null : contract.firstEligibleLow}
+                height={440}
+                weekMode
+              />
+            ) : (
+              <OptionChart
+                bars={chartBars}
+                enabledMas={enabledMas}
+                priceLines={priceLines}
+                showViewportControls
+              />
+            )
           ) : (
             <div className="multiple-card-placeholder">분봉 로딩 중…</div>
           )}
@@ -366,8 +606,16 @@ function DetailModal({ contract, onClose }: DetailModalProps) {
 
 const DEFAULT_RUNGS = [2, 3, 5, 10]
 
-export function MultipleChartsPage() {
+interface MultipleChartsPageProps {
+  weekMode?: boolean
+}
+
+export function MultipleChartsPage({
+  weekMode = false,
+}: MultipleChartsPageProps = {}) {
   const [band, setBand] = useState<Band>('low')
+  const [gapAdjust, setGapAdjust] = useState(false)
+  const [priorToExpiry, setPriorToExpiry] = useState(false)
   const [summary, setSummary] = useState<MultipleChartsSummaryResponse | null>(
     null,
   )
@@ -595,6 +843,38 @@ export function MultipleChartsPage() {
         </div>
       </div>
 
+      <div className="multiple-week-options">
+        {weekMode ? (
+          <>
+            <label className="gap-toggle">
+              <input
+                checked={gapAdjust}
+                disabled={priorToExpiry}
+                onChange={(event) => setGapAdjust(event.target.checked)}
+                type="checkbox"
+              />
+              <span>갭보정(야간 갭 제거, 상장일~만기 연속)</span>
+            </label>
+            <small>
+              체크 해제 = 원본(갭 있음) · 체크 = 전일 종가에 당일 시가를 맞춘 비례보정
+            </small>
+          </>
+        ) : null}
+        <label className="gap-toggle">
+          <input
+            checked={priorToExpiry}
+            onChange={(event) => setPriorToExpiry(event.target.checked)}
+            type="checkbox"
+          />
+          <span>만기일 전날~당일 보기(원본·갭보정 함께)</span>
+        </label>
+        <small>
+          체크 = 만기일 전날부터 당일까지를 “배수별 만기일 차트(원본)”와 “배수별 만기일
+          차트(갭보정)” 두 개로 함께 표시. 전날이 이어붙지 않는 계약은 당일 하루만 나와
+          바로 구분됩니다.
+        </small>
+      </div>
+
       <div className="multiple-ma-legend">
         <span>이동평균(분)</span>
         {MA_PERIODS.map((period) => (
@@ -631,8 +911,11 @@ export function MultipleChartsPage() {
           <ContractCard
             contract={contract}
             enabledMas={enabledMas}
+            gapAdjust={gapAdjust}
             key={`${contract.expiryDate}:${contract.code}`}
             onOpen={setSelected}
+            priorToExpiry={priorToExpiry}
+            weekMode={weekMode}
           />
         ))}
         {!loading && contracts.length === 0 ? (
@@ -643,7 +926,13 @@ export function MultipleChartsPage() {
       </div>
 
       {selected ? (
-        <DetailModal contract={selected} onClose={() => setSelected(null)} />
+        <DetailModal
+          contract={selected}
+          gapAdjust={gapAdjust}
+          onClose={() => setSelected(null)}
+          priorToExpiry={priorToExpiry}
+          weekMode={weekMode}
+        />
       ) : null}
     </section>
   )

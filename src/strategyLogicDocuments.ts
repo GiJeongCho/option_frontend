@@ -134,6 +134,10 @@ const DOCUMENTS: Record<string, BundledLogicDocument> = {
     name: 'S5_v1.0_분할바스켓_무손절_2배전량_로직.md',
     content: s5V10,
   },
+  'S5-v1.1': {
+    name: 'S5_v1.0_분할바스켓_무손절_2배전량_로직.md',
+    content: s5V10,
+  },
 }
 
 export function bundledStrategyLogicDocument(

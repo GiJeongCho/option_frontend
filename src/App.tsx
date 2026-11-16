@@ -8,6 +8,7 @@ import {
 } from './components/OptionChainPicker'
 import { OptionChart, MA_PERIODS, type MaPeriod } from './components/OptionChart'
 import { MultipleChartsPage } from './components/MultipleChartsPage'
+import { PairStrategyPage } from './components/PairStrategyPage'
 import { StrategyVersionPage } from './components/StrategyVersionPage'
 import { VolatilityChart } from './components/VolatilityChart'
 import type {
@@ -51,9 +52,16 @@ function isAbortError(error: unknown) {
 
 function App() {
   const [page, setPage] = useState<
-    'dashboard' | 'strategy-analysis' | 'multiple-charts'
+    | 'dashboard'
+    | 'strategy-analysis'
+    | 'multiple-charts'
+    | 'multiple-week-charts'
+    | 'pair-strategy'
   >(() => {
     if (window.location.hash === '#strategy-analysis') return 'strategy-analysis'
+    if (window.location.hash === '#pair-strategy') return 'pair-strategy'
+    if (window.location.hash === '#multiple-week-charts')
+      return 'multiple-week-charts'
     if (window.location.hash === '#multiple-charts') return 'multiple-charts'
     return 'dashboard'
   })
@@ -78,6 +86,10 @@ function App() {
     const onHashChange = () => {
       if (window.location.hash === '#strategy-analysis') {
         setPage('strategy-analysis')
+      } else if (window.location.hash === '#pair-strategy') {
+        setPage('pair-strategy')
+      } else if (window.location.hash === '#multiple-week-charts') {
+        setPage('multiple-week-charts')
       } else if (window.location.hash === '#multiple-charts') {
         setPage('multiple-charts')
       } else {
@@ -215,7 +227,12 @@ function App() {
   }
 
   function navigate(
-    nextPage: 'dashboard' | 'strategy-analysis' | 'multiple-charts',
+    nextPage:
+      | 'dashboard'
+      | 'strategy-analysis'
+      | 'multiple-charts'
+      | 'multiple-week-charts'
+      | 'pair-strategy',
   ) {
     window.location.hash =
       nextPage === 'dashboard' ? '' : nextPage
@@ -271,6 +288,20 @@ function App() {
               type="button"
             >
               배수별 만기일 차트
+            </button>
+            <button
+              className={page === 'multiple-week-charts' ? 'active' : ''}
+              onClick={() => navigate('multiple-week-charts')}
+              type="button"
+            >
+              배수별 주간 차트(갭보정)
+            </button>
+            <button
+              className={page === 'pair-strategy' ? 'active' : ''}
+              onClick={() => navigate('pair-strategy')}
+              type="button"
+            >
+              콜·풋 페어 전략
             </button>
           </nav>
           <div className="data-status">
@@ -497,6 +528,10 @@ function App() {
         </>
       ) : page === 'multiple-charts' ? (
         <MultipleChartsPage />
+      ) : page === 'multiple-week-charts' ? (
+        <MultipleChartsPage weekMode />
+      ) : page === 'pair-strategy' ? (
+        <PairStrategyPage />
       ) : (
         <StrategyVersionPage />
       )}

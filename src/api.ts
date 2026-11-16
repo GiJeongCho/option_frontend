@@ -9,6 +9,8 @@ import type {
   MarketContextResponse,
   MultipleChartsContractsResponse,
   MultipleChartsSummaryResponse,
+  OptionSeriesBarsResponse,
+  PairStrategyResponse,
   Session,
   StrategyAnalysisResponse,
   StrategyComparisonResponse,
@@ -81,6 +83,24 @@ export function fetchBars(
     minute_grid: String(minuteGrid),
   })
   return request<BarsResponse>(`/api/options/bars?${query}`, signal)
+}
+
+export function fetchOptionSeriesBars(
+  date: string,
+  code: string,
+  signal?: AbortSignal,
+): Promise<OptionSeriesBarsResponse> {
+  const query = new URLSearchParams({ date, code })
+  return request<OptionSeriesBarsResponse>(
+    `/api/options/series-bars?${query}`,
+    signal,
+  )
+}
+
+export function fetchPairStrategy(
+  signal?: AbortSignal,
+): Promise<PairStrategyResponse> {
+  return request<PairStrategyResponse>('/api/strategy-pair/summary', signal)
 }
 
 export function fetchVolatility(
@@ -440,8 +460,12 @@ export async function fetchStrategyLogic(
 export function fetchStrategyVersionDetail(
   strategy: string,
   signal?: AbortSignal,
+  year?: string | null,
 ): Promise<StrategyVersionDetailResponse> {
   const query = new URLSearchParams({ strategy })
+  if (year) {
+    query.set('year', year)
+  }
   return request<StrategyVersionDetailResponse>(
     `/api/strategy-analysis/version-detail?${query}`,
     signal,
