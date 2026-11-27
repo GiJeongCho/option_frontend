@@ -8,11 +8,17 @@ import {
   HistogramSeries,
   LineStyle,
   LineSeries,
+  type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
   type SeriesMarker,
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
 import type { OptionBar } from '../types'
+import { movingAverage } from '../optionIndicators'
+import { attachCandleTooltip } from '../candleTooltip'
 
 // 전 차트 공통 이동평균 색상 규칙:
 // MA5 검정 · MA20 빨강 · MA60 초록 · MA120 주황 · MA240 연한보라 · MA480 파랑
@@ -36,6 +42,12 @@ const KST_TIME_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
   hourCycle: 'h23',
 })
 
+const KST_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul',
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+
 function kstTimeLabel(time: Time) {
   if (typeof time === 'number') {
     return KST_TIME_FORMATTER.format(new Date(time * 1000))
@@ -52,6 +64,8 @@ export interface OptionChartMarker {
   time: number
   side: 'BUY' | 'SELL'
   text: string
+  color?: string
+  shape?: 'circle' | 'square' | 'arrowUp' | 'arrowDown'
 }
 
 export interface OptionChartPriceLine {
@@ -96,6 +110,7 @@ function sameTimeRange(
 
 interface OptionChartProps {
   bars: OptionBar[]
+  maBars?: OptionBar[]
   enabledMas: Set<MaPeriod>
   markers?: OptionChartMarker[]
   priceLines?: OptionChartPriceLine[]
@@ -105,31 +120,45 @@ interface OptionChartProps {
   syncCrosshairTime?: number | null
   onSyncCrosshairTimeChange?: (time: number | null) => void
   showViewportControls?: boolean
+  initialRange?: ChartTimeRange | null
+  maLabelsPosition?: 'price-scale' | 'top'
 }
 
-function movingAverage(bars: OptionBar[], period: number) {
-  let sum = 0
-  return bars.flatMap((bar, index) => {
-    sum += bar.close
-    if (index >= period) sum -= bars[index - period].close
-    if (index < period - 1) return []
-    return [{ time: bar.time as UTCTimestamp, value: sum / period }]
-  })
+const EMPTY_MARKERS: OptionChartMarker[] = []
+const EMPTY_PRICE_LINES: OptionChartPriceLine[] = []
+
+interface OptionChartState {
+  chart: IChartApi
+  candles: ISeriesApi<'Candlestick'>
+  volume: ISeriesApi<'Histogram'>
+  mas: Map<MaPeriod, ISeriesApi<'Line'>>
+  markers: ISeriesMarkersPluginApi<Time>
+  priceLines: IPriceLine[]
+  barsByTime: Map<number, OptionBar>
+  maValuesByTime: Map<MaPeriod, Map<number, number>>
 }
 
 export function OptionChart({
   bars,
+  maBars,
   enabledMas,
-  markers = [],
-  priceLines = [],
+  markers = EMPTY_MARKERS,
+  priceLines = EMPTY_PRICE_LINES,
   onMarkerClick,
   syncRange,
   onSyncRangeChange,
   syncCrosshairTime,
   onSyncCrosshairTimeChange,
-  showViewportControls = false,
+  showViewportControls = true,
+  initialRange,
+  maLabelsPosition = 'price-scale',
 }: OptionChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const maLegendRef = useRef<HTMLDivElement>(null)
+  const maHoverTimeRef = useRef<number | null>(null)
+  const updateMaLegendRef = useRef<() => void>(() => undefined)
+  const chartRef = useRef<OptionChartState | null>(null)
+  const markerCallbackRef = useRef(onMarkerClick)
   const applyRangeRef = useRef<(range: ChartTimeRange | null) => void>(
     () => undefined,
   )
@@ -144,6 +173,10 @@ export function OptionChart({
   const suppressCrosshairUntilRef = useRef(0)
 
   useEffect(() => {
+    markerCallbackRef.current = onMarkerClick
+  }, [onMarkerClick])
+
+  useEffect(() => {
     rangeCallbackRef.current = onSyncRangeChange
   }, [onSyncRangeChange])
 
@@ -153,7 +186,7 @@ export function OptionChart({
 
   useEffect(() => {
     const container = containerRef.current
-    if (!container || bars.length === 0) return
+    if (!container) return
 
     const chart = createChart(container, {
       width: container.clientWidth,
@@ -178,6 +211,8 @@ export function OptionChart({
         secondsVisible: false,
         rightOffset: 5,
         barSpacing: 7,
+        lockVisibleTimeRangeOnResize: true,
+        shiftVisibleRangeOnNewBar: false,
         tickMarkFormatter: (time: Time) => kstTimeLabel(time),
       },
       crosshair: {
@@ -194,7 +229,9 @@ export function OptionChart({
       localization: {
         locale: 'ko-KR',
         priceFormatter: (price: number) => price.toFixed(2),
-        timeFormatter: (time: Time) => kstTimeLabel(time),
+        timeFormatter: (time: Time) => typeof time === 'number'
+          ? KST_DATE_TIME_FORMATTER.format(new Date(time * 1000))
+          : kstTimeLabel(time),
       },
     })
 
@@ -207,31 +244,6 @@ export function OptionChart({
       wickDownColor: '#2563eb',
       priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
     })
-    candleSeries.setData(
-      bars.filter((bar) => !bar.synthetic).map((bar) => ({
-        time: bar.time as UTCTimestamp,
-        open: bar.open,
-        high: bar.high,
-        low: bar.low,
-        close: bar.close,
-      })),
-    )
-    const barsByTime = new Map(
-      bars
-        .filter((bar) => !bar.synthetic)
-        .map((bar) => [bar.time, bar] as const),
-    )
-    for (const line of priceLines) {
-      candleSeries.createPriceLine({
-        price: line.price,
-        color: line.color,
-        lineWidth: 1,
-        lineStyle: line.lineStyle ?? LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: line.title,
-      })
-    }
-
     const volumeSeries = chart.addSeries(HistogramSeries, {
       priceScaleId: 'volume',
       priceFormat: { type: 'volume' },
@@ -241,56 +253,58 @@ export function OptionChart({
     volumeSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.82, bottom: 0 },
     })
-    volumeSeries.setData(
-      bars.filter((bar) => !bar.synthetic).map((bar) => ({
-        time: bar.time as UTCTimestamp,
-        value: bar.volume,
-        color:
-          bar.close >= bar.open
-            ? 'rgba(220, 38, 38, 0.3)'
-            : 'rgba(37, 99, 235, 0.3)',
-      })),
-    )
-
+    const maSeries = new Map<MaPeriod, ISeriesApi<'Line'>>()
     for (const period of MA_PERIODS) {
-      if (!enabledMas.has(period)) continue
       const config = MA_CONFIG[period]
       const series = chart.addSeries(LineSeries, {
         color: config.color,
         lineWidth: 2,
         title: config.title,
         priceLineVisible: false,
-        lastValueVisible: true,
+        lastValueVisible: false,
         crosshairMarkerVisible: false,
+        visible: false,
       })
-      series.setData(movingAverage(bars, period))
+      maSeries.set(period, series)
     }
 
-    if (markers.length > 0) {
-      createSeriesMarkers(
-        candleSeries,
-        markers.map(
-          (marker): SeriesMarker<UTCTimestamp> => ({
-            id: marker.id,
-            time: marker.time as UTCTimestamp,
-            position: marker.side === 'BUY' ? 'belowBar' : 'aboveBar',
-            color: marker.side === 'BUY' ? '#0f766e' : '#dc2626',
-            shape: marker.side === 'BUY' ? 'arrowUp' : 'arrowDown',
-            text: marker.text,
-            size: 1.25,
-          }),
-        ),
-        { zOrder: 'top' },
-      )
-      chart.subscribeClick((parameter) => {
-        if (
-          parameter.hoveredInfo?.objectKind === 'series-marker' &&
-          typeof parameter.hoveredInfo.objectId === 'string'
-        ) {
-          onMarkerClick?.(parameter.hoveredInfo.objectId)
-        }
-      })
+    const state: OptionChartState = {
+      chart,
+      candles: candleSeries,
+      volume: volumeSeries,
+      mas: maSeries,
+      markers: createSeriesMarkers(candleSeries, [], { zOrder: 'top' }),
+      priceLines: [],
+      barsByTime: new Map(),
+      maValuesByTime: new Map(),
     }
+    chartRef.current = state
+    updateMaLegendRef.current = () => {
+      const legend = maLegendRef.current
+      if (!legend) return
+      const time = maHoverTimeRef.current ?? [...state.barsByTime.keys()].at(-1)
+      const heading = legend.querySelector<HTMLElement>('[data-ma-time]')
+      if (heading) heading.textContent = time == null ? '이동평균 값' : KST_DATE_TIME_FORMATTER.format(new Date(time * 1000))
+      for (const period of MA_PERIODS) {
+        const cell = legend.querySelector<HTMLElement>(`[data-ma-value="${period}"]`)
+        const value = time == null ? undefined : state.maValuesByTime.get(period)?.get(time)
+        if (cell) cell.textContent = value == null ? '—' : value.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+      }
+    }
+    const resetMaLegend = () => {
+      maHoverTimeRef.current = null
+      updateMaLegendRef.current()
+    }
+    container.addEventListener('mouseleave', resetMaLegend)
+    const detachTooltip = attachCandleTooltip(chart, container, () => state.barsByTime)
+    chart.subscribeClick((parameter) => {
+      if (
+        parameter.hoveredInfo?.objectKind === 'series-marker' &&
+        typeof parameter.hoveredInfo.objectId === 'string'
+      ) {
+        markerCallbackRef.current?.(parameter.hoveredInfo.objectId)
+      }
+    })
 
     chart.timeScale().subscribeVisibleTimeRangeChange((range) => {
       const nextRange = range ? { from: range.from, to: range.to } : null
@@ -304,6 +318,8 @@ export function OptionChart({
       rangeCallbackRef.current?.(nextRange)
     })
     chart.subscribeCrosshairMove((parameter) => {
+      maHoverTimeRef.current = typeof parameter.time === 'number' ? parameter.time : null
+      updateMaLegendRef.current()
       if (performance.now() <= suppressCrosshairUntilRef.current) return
       crosshairCallbackRef.current?.(
         typeof parameter.time === 'number' ? parameter.time : null,
@@ -322,7 +338,9 @@ export function OptionChart({
     }
     applyCrosshairRef.current = (time) => {
       suppressCrosshairUntilRef.current = performance.now() + 50
-      const bar = time === null ? undefined : barsByTime.get(time)
+      maHoverTimeRef.current = time
+      updateMaLegendRef.current()
+      const bar = time === null ? undefined : state.barsByTime.get(time)
       if (bar && time !== null) {
         chart.setCrosshairPosition(
           bar.close,
@@ -334,50 +352,122 @@ export function OptionChart({
       }
     }
     let disposed = false
-    const fitEntireContent = (notifyParent: boolean) => {
-      if (disposed || container.clientWidth <= 0) return false
+    fitContentRef.current = () => {
+      if (disposed || container.clientWidth <= 0) return
       suppressedRangeRef.current = null
       suppressRangeUntilRef.current = performance.now() + 250
       chart.timeScale().fitContent()
       candleSeries.priceScale().applyOptions({ autoScale: true })
-      if (notifyParent) {
-        requestAnimationFrame(() => {
-          if (disposed) return
-          const range = chart.timeScale().getVisibleRange()
-          rangeCallbackRef.current?.(
-            range ? { from: range.from, to: range.to } : null,
-          )
-        })
-      }
-      return true
+      requestAnimationFrame(() => {
+        if (disposed) return
+        const range = chart.timeScale().getVisibleRange()
+        rangeCallbackRef.current?.(
+          range ? { from: range.from, to: range.to } : null,
+        )
+      })
     }
-    fitContentRef.current = () => {
-      fitEntireContent(true)
-    }
-    let initiallyFitted = false
-    const fitWhenVisible = () => {
-      if (initiallyFitted) return
-      initiallyFitted = fitEntireContent(false)
-    }
-    const initialFitFrame = requestAnimationFrame(fitWhenVisible)
     const observer = new ResizeObserver(([entry]) => {
       chart.applyOptions({ width: entry.contentRect.width })
-      if (!initiallyFitted && entry.contentRect.width > 0) {
-        requestAnimationFrame(fitWhenVisible)
-      }
     })
     observer.observe(container)
 
     return () => {
       disposed = true
-      cancelAnimationFrame(initialFitFrame)
       observer.disconnect()
+      detachTooltip()
+      container.removeEventListener('mouseleave', resetMaLegend)
+      updateMaLegendRef.current = () => undefined
       applyRangeRef.current = () => undefined
       applyCrosshairRef.current = () => undefined
       fitContentRef.current = () => undefined
+      chartRef.current = null
       chart.remove()
     }
-  }, [bars, enabledMas, markers, priceLines, onMarkerClick])
+  }, [])
+
+  // Keep the chart instance and viewport while React updates labels, markers or MAs.
+  // Only the explicit viewport button calls fitContent().
+  useEffect(() => {
+    const state = chartRef.current
+    if (!state) return
+    const timeScale = state.chart.timeScale()
+    const logicalRange = timeScale.getVisibleLogicalRange()
+    const timeRange = timeScale.getVisibleRange()
+    const previousFirstTime = state.barsByTime.keys().next().value
+    const realBars = bars.filter((bar) => !bar.synthetic)
+    suppressRangeUntilRef.current = performance.now() + 250
+    state.barsByTime = new Map(realBars.map((bar) => [bar.time, bar]))
+    state.candles.setData(realBars.map((bar) => ({
+      time: bar.time as UTCTimestamp,
+      open: bar.open,
+      high: bar.high,
+      low: bar.low,
+      close: bar.close,
+    })))
+    state.volume.setData(realBars.map((bar) => ({
+      time: bar.time as UTCTimestamp,
+      value: bar.volume,
+      color: bar.close >= bar.open
+        ? 'rgba(220, 38, 38, 0.3)'
+        : 'rgba(37, 99, 235, 0.3)',
+    })))
+    for (const [period, series] of state.mas) {
+      const values = movingAverage(maBars ?? bars, period)
+        .filter((point) => bars.length > 0 && point.time >= bars[0].time && point.time <= bars[bars.length - 1].time)
+      state.maValuesByTime.set(period, new Map(values.map((point) => [point.time, point.value])))
+      series.setData(values.map((point) => ({ ...point, time: point.time as UTCTimestamp })))
+    }
+    updateMaLegendRef.current()
+    if (realBars.length > 0) {
+      // Set the trade window once on mount; never pull the user's viewport back.
+      if (previousFirstTime == null && initialRange) applyRangeRef.current(initialRange)
+      else if (timeRange) timeScale.setVisibleRange(timeRange)
+      else if (logicalRange) timeScale.setVisibleLogicalRange(logicalRange)
+    }
+  }, [bars, maBars, initialRange])
+
+  useEffect(() => {
+    for (const [period, series] of chartRef.current?.mas ?? []) {
+      series.applyOptions({
+        visible: enabledMas.has(period),
+        lastValueVisible: maLabelsPosition !== 'top',
+        title: maLabelsPosition === 'top' ? '' : MA_CONFIG[period].title,
+      })
+    }
+    updateMaLegendRef.current()
+  }, [enabledMas, maLabelsPosition])
+
+  useEffect(() => {
+    const state = chartRef.current
+    if (!state) return
+    state.markers.setMarkers(markers.filter((marker) => state.barsByTime.has(marker.time)).map(
+      (marker): SeriesMarker<UTCTimestamp> => ({
+        id: marker.id,
+        time: marker.time as UTCTimestamp,
+        position: marker.side === 'BUY' ? 'belowBar' : 'aboveBar',
+        color: marker.color ?? (marker.side === 'BUY' ? '#0f766e' : '#dc2626'),
+        shape: marker.shape ?? (marker.side === 'BUY' ? 'arrowUp' : 'arrowDown'),
+        text: marker.text,
+        size: 1.25,
+      }),
+    ))
+    // Other series can insert missing-minute time points without changing the
+    // marker array. Re-index only after ALL candle/volume/MA setData calls above.
+  }, [markers, bars, maBars])
+
+  useEffect(() => {
+    const state = chartRef.current
+    if (!state) return
+    state.priceLines.forEach((line) => state.candles.removePriceLine(line))
+    state.priceLines = priceLines.map((line) => state.candles.createPriceLine({
+      price: line.price,
+      color: line.color,
+      lineWidth: 1,
+      lineStyle: line.lineStyle ?? LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: line.title,
+    }))
+  }, [priceLines])
 
   useEffect(() => {
     applyRangeRef.current(syncRange ?? null)
@@ -393,12 +483,23 @@ export function OptionChart({
 
   return (
     <>
+      {maLabelsPosition === 'top' && enabledMas.size > 0 && (
+        <div className="option-chart-ma-values" ref={maLegendRef} aria-label="이동평균 값">
+          <span className="option-chart-ma-time" data-ma-time>이동평균 값</span>
+          {MA_PERIODS.filter((period) => enabledMas.has(period)).map((period) => (
+            <span className="option-chart-ma-value" key={period} style={{ color: MA_CONFIG[period].color }}>
+              <i style={{ backgroundColor: MA_CONFIG[period].color }} />
+              {MA_CONFIG[period].title} <strong data-ma-value={period}>—</strong>
+            </span>
+          ))}
+        </div>
+      )}
       {showViewportControls && (
         <div className="option-chart-viewport">
           <span>
             원자료 실제 분봉 {realBars.length.toLocaleString('ko-KR')}개
             {firstLabel && lastLabel
-              ? ` · ${firstLabel.slice(-5)}~${lastLabel.slice(-5)}`
+              ? ` · ${firstLabel}~${lastLabel}`
               : ''}
           </span>
           <button type="button" onClick={() => fitContentRef.current()}>

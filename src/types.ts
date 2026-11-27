@@ -30,6 +30,7 @@ export interface OptionBar {
   volume: number
   synthetic?: boolean
   tradingDate?: string
+  indicatorReset?: boolean
 }
 
 export interface OptionSeriesBarsResponse {
@@ -90,6 +91,13 @@ export interface PairStrategyResponse {
   daily: PairDaily[]
 }
 
+export interface S1ChartPair {
+  code: string
+  ownP0: number
+  p0: number
+  halfMinute: number | null
+}
+
 export interface MultipleChartContract {
   expiryDate: string
   year: string
@@ -108,6 +116,7 @@ export interface MultipleChartContract {
   base2xTime: number | null
   target2xTime: number | null
   totalVolume: number | null
+  s1Pair?: S1ChartPair | null
 }
 
 export interface MultipleChartsContractsResponse {
@@ -1489,6 +1498,30 @@ export interface StrategyTrade {
   principal: number
   fee: number
   cashFlow: number
+  executionId?: string
+  entryMinute?: number
+  entryPrice?: number
+  entryCashCost?: number
+  realizedPnl?: number | null
+  realizedReturnPct?: number | null
+  stopPolicy?: 'NO_PRICE_STOP' | 'P0_0991_FLOOR'
+  stopPrice?: number | null
+  executionContext?: {
+    mode: string
+    targetMultiple: number
+    activationMinute: number
+    p0Field: string
+    sourceBuyFile: string
+    sourceBuyRow: number
+    sourceSellFile: string
+    sourceSellRow: number
+    orderSequence: number
+    budgetBefore: number
+    budgetAfter: number
+    quantityByBudget: number
+    quantityByVolume: number
+    targetPrice: number
+  }
 }
 
 export interface StrategyChartLevel {
@@ -1524,6 +1557,31 @@ export interface StrategyTradeRecord {
   fees: number
   firstMinute: number
   lastMinute: number
+  pairSignal?: {
+    code: string
+    callPut: string
+    p0: number
+    minute: number
+    close: number
+    ownP0: number
+    ownP0Minute: number
+    decisionClose: number
+    pairRule: 'exact_p0' | 'nearest_p0'
+    series: string
+    productKind: string
+    ma120CrossMinute?: number | null
+    ma120CrossClose?: number | null
+    ma120CrossValue?: number | null
+    orderReadyMinute?: number | null
+    ma120GapAnchor?: string
+    ma120CrossMa5?: number | null
+    ma120CrossType?: string
+    ma120PriorDate?: string
+    ma120PriorCode?: string
+    signalPriorCode?: string
+    ma120CrossPrevClose?: number | null
+    ma120CrossPrevValue?: number | null
+  } | null
   strategyContext: StrategyTradeContext | null
   trades: StrategyTrade[]
 }
@@ -1531,6 +1589,9 @@ export interface StrategyTradeRecord {
 export interface StrategyTradeRecordsResponse {
   strategyVersion: string
   strategyLabel: string
+  dataRevision?: string
+  dataUpdatedAt?: string
+  executionProfitAvailable?: boolean
   lossesOnly: boolean
   count: number
   summary: {
@@ -1595,6 +1656,7 @@ export interface StrategyPerformanceMetricsResponse {
 }
 
 export interface StrategyVersionMetadata {
+  targetMultiple?: number
   family: string
   familyLabel: string
   title: string
@@ -1707,6 +1769,13 @@ export interface StrategyVersionDaily {
 }
 
 export interface StrategyVersionDetailResponse {
+  dataAvailability?: {
+    candidateDays: number
+    computedDays: number
+    excludedDays: number
+    excluded: { date: string; reason: string }[]
+    officialMappingVerified: boolean
+  } | null
   strategyVersion: string
   strategyLabel: string
   metadata: StrategyVersionMetadata

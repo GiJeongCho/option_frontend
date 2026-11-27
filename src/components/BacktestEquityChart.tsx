@@ -9,7 +9,7 @@ import {
 import type { BacktestDailyResult } from '../types'
 
 interface BacktestEquityChartProps {
-  daily: Pick<BacktestDailyResult, 'date' | 'endCash' | 'pnl'>[]
+  daily: (Pick<BacktestDailyResult, 'date' | 'pnl'> & { cumulativePnl: number })[]
   onLossDayClick?: (date: string) => void
 }
 
@@ -70,20 +70,23 @@ export function BacktestEquityChart({
       },
     })
 
-    const equity = chart.addSeries(AreaSeries, {
+    const cumulative = chart.addSeries(AreaSeries, {
       lineColor: '#0f766e',
       topColor: 'rgba(15, 118, 110, 0.2)',
       bottomColor: 'rgba(15, 118, 110, 0.02)',
       lineWidth: 2,
-      title: '계좌 잔고',
+      title: '누적 순손익',
       priceLineVisible: false,
     })
-    equity.setData(
-      daily.map((item) => ({
+    const openingDate = new Date(isoDate(daily[0].date) + 'T00:00:00Z')
+    openingDate.setUTCDate(openingDate.getUTCDate() - 1)
+    cumulative.setData([
+      { time: openingDate.toISOString().slice(0, 10) as Time, value: 0 },
+      ...daily.map((item) => ({
         time: isoDate(item.date) as Time,
-        value: item.endCash,
+        value: item.cumulativePnl,
       })),
-    )
+    ])
 
     const pnl = chart.addSeries(HistogramSeries, {
       priceScaleId: 'pnl',

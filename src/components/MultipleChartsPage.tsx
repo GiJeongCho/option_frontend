@@ -1,32 +1,37 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import {
   CandlestickSeries,
   ColorType,
-  createChart,
+  createSeriesMarkers,
+  LineStyle,
   LineSeries,
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
 import {
-  fetchBars,
   fetchMultipleChartsContracts,
   fetchMultipleChartsSummary,
   fetchOptionSeriesBars,
+  fetchStrategyTradeRecords,
+  MULTIPLE_CHART_MAX,
 } from '../api'
 import {
   MA_CONFIG,
   MA_PERIODS,
-  OptionChart,
   type MaPeriod,
 } from './OptionChart'
 import type {
   MultipleChartContract,
+  MultipleChartsContractsResponse,
   MultipleChartsSummaryResponse,
   OptionBar,
+  S1ChartPair,
 } from '../types'
+import { attachCandleTooltip } from '../candleTooltip'
+import { createExpiryChart } from '../expiryTimeScale'
+import { findP0Observation, movingAverage } from '../optionIndicators'
 
 type Band = 'low' | 'premium'
-type Mode = 'union' | 'exact'
 type CallPutFilter = 'ALL' | 'CALL' | 'PUT'
 
 const KST_TIME_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
@@ -45,6 +50,10 @@ const KST_WEEK_FORMATTER = new Intl.DateTimeFormat('ko-KR', {
   hourCycle: 'h23',
 })
 
+const KST_DAY_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit',
+})
+
 function kstTimeLabel(time: Time) {
   if (typeof time === 'number') {
     return KST_TIME_FORMATTER.format(new Date(time * 1000))
@@ -59,56 +68,37 @@ function kstWeekLabel(time: Time) {
   return String(time)
 }
 
-// 상장일~만기 연속 차트의 야간 갭 제거: 각 거래일 시가를 전일 종가에 맞춰
-// 이후 모든 봉을 비례(승법) 보정한다. 하루 안에서는 모양이 보존된다.
+// Anchor on the expiry session so the latest prices and trade levels stay on
+// the same scale. Connect each earlier close to the following session's open.
 function gapAdjustBars(bars: OptionBar[]): OptionBar[] {
-  if (bars.length === 0) return bars
   let factor = 1
-  let prevAdjClose: number | null = null
-  let prevDate: string | undefined
-  const out: OptionBar[] = []
-  for (const bar of bars) {
-    if (
-      prevDate !== undefined &&
-      bar.tradingDate !== prevDate &&
-      prevAdjClose != null &&
-      bar.open > 0
-    ) {
-      factor = prevAdjClose / bar.open
+  const adjusted = bars.slice()
+  for (let index = bars.length - 2; index >= 0; index--) {
+    const bar = bars[index]
+    const next = bars[index + 1]
+    if (bar.tradingDate !== next.tradingDate && bar.close > 0 && next.open > 0) {
+      factor *= next.open / bar.close
     }
-    out.push({
-      ...bar,
-      open: bar.open * factor,
-      high: bar.high * factor,
-      low: bar.low * factor,
-      close: bar.close * factor,
-    })
-    prevAdjClose = out[out.length - 1].close
-    prevDate = bar.tradingDate
+    if (factor !== 1) {
+      adjusted[index] = {
+        ...bar,
+        open: bar.open * factor,
+        high: bar.high * factor,
+        low: bar.low * factor,
+        close: bar.close * factor,
+      }
+    }
   }
-  return out
+  return adjusted
 }
 
-// 만기일 바로 전 거래일(전날)부터 만기일(당일)까지의 봉만 남긴다. 시리즈 봉에는
-// 상장일~만기까지 모든 거래일이 들어 있으므로, 만기일보다 앞선 거래일 중 가장 늦은
-// 날짜(=전날)를 찾아 전날~만기일 구간을 반환한다. 전날이 아예 없으면 만기일 당일만
-// 남으므로, 전날이 "이어붙지 않는" 계약은 하루치만 보여 차이가 드러난다.
-function priorDayToExpiryBars(
-  bars: OptionBar[],
-  expiryDate: string,
-): OptionBar[] {
-  const priorDates = bars
-    .map((bar) => bar.tradingDate)
-    .filter((date) => date !== undefined && date < expiryDate) as string[]
-  const priorDay =
-    priorDates.length > 0
-      ? priorDates.reduce((a, b) => (a > b ? a : b))
-      : expiryDate
-  return bars.filter(
-    (bar) =>
-      bar.tradingDate !== undefined &&
-      bar.tradingDate >= priorDay &&
-      bar.tradingDate <= expiryDate,
+function priorDayToExpiryBars(bars: OptionBar[], expiryDate: string) {
+  let priorDate = ''
+  for (const { tradingDate } of bars) {
+    if (tradingDate && tradingDate < expiryDate && tradingDate > priorDate) priorDate = tradingDate
+  }
+  return bars.filter((bar) =>
+    bar.tradingDate && bar.tradingDate >= (priorDate || expiryDate) && bar.tradingDate <= expiryDate,
   )
 }
 
@@ -123,36 +113,11 @@ function formatMinute(minute: number | null) {
   return `${text.slice(0, 2)}:${text.slice(2)}`
 }
 
-function movingAverage(bars: OptionBar[], period: number) {
-  let sum = 0
-  return bars.flatMap((bar, index) => {
-    sum += bar.close
-    if (index >= period) sum -= bars[index - period].close
-    if (index < period - 1) return []
-    return [{ time: bar.time as UTCTimestamp, value: sum / period }]
-  })
-}
-
 function isAbortError(error: unknown) {
   return error instanceof DOMException && error.name === 'AbortError'
 }
 
-const barsCache = new Map<string, OptionBar[]>()
-
-async function loadBars(
-  date: string,
-  code: string,
-  signal?: AbortSignal,
-): Promise<OptionBar[]> {
-  const key = `${date}:${code}`
-  const cached = barsCache.get(key)
-  if (cached) return cached
-  const response = await fetchBars(date, code, 'day', signal, true)
-  barsCache.set(key, response.bars)
-  return response.bars
-}
-
-const weekBarsCache = new Map<string, OptionBar[]>()
+const seriesBarsCache = new Map<string, OptionBar[]>()
 
 async function loadSeriesBars(
   date: string,
@@ -160,31 +125,35 @@ async function loadSeriesBars(
   signal?: AbortSignal,
 ): Promise<OptionBar[]> {
   const key = `${date}:${code}`
-  const cached = weekBarsCache.get(key)
+  const cached = seriesBarsCache.get(key)
   if (cached) return cached
   const response = await fetchOptionSeriesBars(date, code, signal)
-  weekBarsCache.set(key, response.bars)
+  seriesBarsCache.set(key, response.bars)
   return response.bars
 }
 
 interface CompactChartProps {
   bars: OptionBar[]
-  // 이동평균 계산용 배열. 전날 이전 봉까지 포함한 긴 배열을 넘기면 MA가 화면
-  // 첫 봉(전날)부터 이미 워밍업돼 보인다. 생략하면 bars로 계산한다.
-  maBars?: OptionBar[]
+  maBars: OptionBar[]
   enabledMas: Set<MaPeriod>
-  entryPrice: number | null
-  height?: number
-  weekMode?: boolean
+  p0: number | null
+  buyPrices: number[]
+  opposite?: S1ChartPair
+  halfBar?: OptionBar
+  height: number
+  expiryDate: string
 }
 
 function CompactChart({
   bars,
   maBars,
   enabledMas,
-  entryPrice,
-  height = 200,
-  weekMode = false,
+  p0,
+  buyPrices,
+  opposite,
+  halfBar,
+  height,
+  expiryDate,
 }: CompactChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -192,8 +161,14 @@ function CompactChart({
     const container = containerRef.current
     if (!container || bars.length === 0) return
 
-    const timeLabel = weekMode ? kstWeekLabel : kstTimeLabel
-    const chart = createChart(container, {
+    const dayStarts = new Set<number>()
+    let previousDay = ''
+    for (const bar of bars) {
+      const day = KST_DAY_FORMATTER.format(new Date(bar.time * 1000))
+      if (day !== previousDay) dayStarts.add(bar.time)
+      previousDay = day
+    }
+    const chart = createExpiryChart(container, {
       width: container.clientWidth,
       height,
       layout: {
@@ -210,15 +185,19 @@ function CompactChart({
         borderColor: '#e2e8f0',
         timeVisible: true,
         secondsVisible: false,
-        tickMarkFormatter: (time: Time) => timeLabel(time),
+        allowBoldLabels: true,
+        tickMarkFormatter: (time: Time) => {
+          if (typeof time === 'number' && dayStarts.has(time)) {
+            return KST_DAY_FORMATTER.format(new Date(time * 1000))
+          }
+          return kstTimeLabel(time)
+        },
       },
-      handleScroll: weekMode,
-      handleScale: weekMode,
       localization: {
         priceFormatter: (price: number) => price.toFixed(2),
-        timeFormatter: (time: Time) => timeLabel(time),
+        timeFormatter: kstWeekLabel,
       },
-    })
+    }, expiryDate)
 
     const realBars = bars.filter((bar) => !bar.synthetic)
     const candleSeries = chart.addSeries(CandlestickSeries, {
@@ -239,20 +218,50 @@ function CompactChart({
         close: bar.close,
       })),
     )
+    const barsByTime = new Map(realBars.map((bar) => [bar.time, bar]))
+    const detachTooltip = attachCandleTooltip(chart, container, () => barsByTime)
 
-    if (entryPrice != null && entryPrice > 0) {
+    if (p0 != null) {
       candleSeries.createPriceLine({
-        price: entryPrice,
-        color: '#0f766e',
+        price: p0,
+        color: P0_COLOR,
         lineWidth: 1,
+        lineStyle: LineStyle.Solid,
         axisLabelVisible: true,
-        title: '진입',
+        title: 'P0',
       })
     }
+    for (const [index, price] of buyPrices.entries()) {
+      candleSeries.createPriceLine({
+        price,
+        color: BUY_COLOR,
+        lineWidth: 1,
+        lineStyle: LineStyle.LargeDashed,
+        axisLabelVisible: index === 0 && price !== p0,
+        title: '매수가',
+      })
+    }
+    if (opposite) {
+      candleSeries.createPriceLine({
+        price: opposite.p0 / 2,
+        color: HALF_COLOR,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: false,
+        title: '0.5×P0',
+      })
+      if (halfBar) {
+        createSeriesMarkers(candleSeries, [{
+          time: halfBar.time as UTCTimestamp,
+          position: 'aboveBar',
+          shape: 'arrowDown',
+          color: HALF_COLOR,
+          text: '반토막 ' + formatMinute(halfBar.sortKey) + ' · ' + halfBar.close.toFixed(2),
+        }])
+      }
+    }
 
-    // MA는 (전날 이전 워밍업을 포함한) maBars로 계산하되, 표시는 현재 화면
-    // 구간(bars)만큼만 남긴다. 그래야 120선 등 긴 이평도 전날 첫 봉부터 보인다.
-    const maSource = maBars ?? bars
+    // Warm up moving averages with the full adjusted series before clipping.
     const displayStart = bars[0]?.time ?? 0
     const displayEnd = bars[bars.length - 1]?.time ?? 0
     for (const period of MA_PERIODS) {
@@ -266,10 +275,9 @@ function CompactChart({
         crosshairMarkerVisible: false,
       })
       series.setData(
-        movingAverage(maSource, period).filter((point) => {
-          const t = point.time as number
-          return t >= displayStart && t <= displayEnd
-        }),
+        movingAverage(maBars, period)
+          .filter(({ time }) => time >= displayStart && time <= displayEnd)
+          .map((point) => ({ ...point, time: point.time as UTCTimestamp })),
       )
     }
 
@@ -282,95 +290,232 @@ function CompactChart({
 
     return () => {
       observer.disconnect()
+      detachTooltip()
       chart.remove()
     }
-  }, [bars, maBars, enabledMas, entryPrice, height, weekMode])
+  }, [bars, maBars, enabledMas, p0, buyPrices, opposite, halfBar, height, expiryDate])
 
-  return <div className="multiple-mini-chart" ref={containerRef} />
+  return <div className="multiple-mini-chart" ref={containerRef} style={{ height }} />
 }
 
-// 만기일 전날~당일 구간을 원본(갭 있음)·갭보정 두 가지로 나란히 보여준다.
-interface DualExpiryChartsProps {
-  bars: OptionBar[]
-  expiryDate: string
-  enabledMas: Set<MaPeriod>
-  height?: number
+interface ContractFills {
+  p0: number | null
+  buyPrices: number[]
+  opposite: S1ChartPair | null
 }
 
-function DualExpiryCharts({
+const P0_COLOR = '#1d4ed8'
+const BUY_COLOR = '#b91c1c'
+const HALF_COLOR = '#b45309'
+const NO_BUY_PRICES: number[] = []
+
+function contractKey(date: string, code: string) {
+  return date + ':' + code.replace(/^KR4/, '')
+}
+
+function useSeriesBars(date: string, code: string, load: boolean) {
+  const [bars, setBars] = useState<OptionBar[] | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!load) return
+    const controller = new AbortController()
+    loadSeriesBars(date, code, controller.signal)
+      .then((loaded) => {
+        if (!controller.signal.aborted) setBars(loaded)
+      })
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted && !isAbortError(reason)) {
+          setError(reason instanceof Error ? reason.message : '분봉 조회 실패')
+        }
+      })
+    return () => controller.abort()
+  }, [load, date, code])
+
+  return { bars, error }
+}
+
+interface ContractChartProps {
+  contract: MultipleChartContract
+  fills: ContractFills | null | undefined
+  fullSeries: boolean
+}
+
+function ExpiryContractChart({
   bars,
   expiryDate,
+  recordedP0,
+  buyPrices = NO_BUY_PRICES,
+  showNoFills,
+  opposite,
+  fullSeries,
   enabledMas,
-  height = 170,
-}: DualExpiryChartsProps) {
-  // 갭보정은 상장일~만기 전체 series(야간 제외 day 분봉)에 적용해 하루 경계마다
-  // 전일 종가에 시가를 맞춘다. 이렇게 하면 전체 구간이 같은 배율이라, 전날~당일만
-  // 잘라도 모양이 보존되고 이평 워밍업 봉도 같은 배율로 이어진다.
-  const gapFull = useMemo(() => gapAdjustBars(bars), [bars])
-  const rawWindow = useMemo(
-    () => priorDayToExpiryBars(bars, expiryDate),
-    [bars, expiryDate],
+  height = 320,
+}: {
+  bars: OptionBar[]
+  expiryDate: string
+  recordedP0?: number | null
+  buyPrices?: number[]
+  showNoFills?: boolean
+  opposite?: S1ChartPair
+  fullSeries: boolean
+  enabledMas: Set<MaPeriod>
+  height?: number
+}) {
+  const adjusted = useMemo(() => gapAdjustBars(bars), [bars])
+  const shownBars = useMemo(
+    () => fullSeries ? adjusted : priorDayToExpiryBars(adjusted, expiryDate),
+    [adjusted, expiryDate, fullSeries],
   )
-  const gapWindow = useMemo(
-    () => priorDayToExpiryBars(gapFull, expiryDate),
-    [gapFull, expiryDate],
+  const p0 = useMemo(() => {
+    if (recordedP0 != null) return recordedP0
+    const expiryBars = bars.filter((bar) => bar.tradingDate === expiryDate && bar.volume > 0)
+    return findP0Observation(expiryBars)?.price ?? null
+  }, [bars, expiryDate, recordedP0])
+  const halfMinute = opposite?.halfMinute
+  const halfBar = halfMinute == null ? undefined : bars.find((bar) =>
+    bar.tradingDate === expiryDate && bar.sortKey === halfMinute && !bar.synthetic && bar.volume > 0,
   )
 
-  if (rawWindow.length === 0) {
-    return (
-      <div className="multiple-card-placeholder">만기일 전날~당일 데이터 없음</div>
-    )
+  if (shownBars.length === 0) {
+    return <div className="multiple-card-placeholder">표시할 분봉이 없습니다.</div>
   }
 
   return (
-    <div className="multiple-dual-charts">
-      <div className="dual-chart-block">
-        <span className="dual-chart-label">배수별 만기일 차트</span>
-        <CompactChart
-          bars={rawWindow}
-          maBars={bars}
-          enabledMas={enabledMas}
-          entryPrice={null}
-          height={height}
-          weekMode
-        />
+    <div className="multiple-card-chart">
+      <div className="multiple-price-levels">
+        <span style={{ color: P0_COLOR }}>P0 {p0?.toFixed(2) ?? '—'}</span>
+        {opposite && (
+          <span style={{ color: HALF_COLOR }}>
+            0.5×P0 {(opposite.p0 / 2).toFixed(3)} · {halfMinute == null
+              ? '반토막 없음'
+              : '반토막 ' + formatMinute(halfMinute)}
+            {halfBar && ' · 종가 ' + halfBar.close.toFixed(2)}
+          </span>
+        )}
+        {buyPrices.length > 0 ? (
+          <span style={{ color: BUY_COLOR }}>매수가 {buyPrices.map((price) => price.toFixed(2)).join(' · ')}</span>
+        ) : showNoFills ? (
+          <span>S1 매수 기록 없음</span>
+        ) : null}
       </div>
-      <div className="dual-chart-block">
-        <span className="dual-chart-label">배수별 만기일 차트 (갭보정)</span>
-        <CompactChart
-          bars={gapWindow}
-          maBars={gapFull}
-          enabledMas={enabledMas}
-          entryPrice={null}
-          height={height}
-          weekMode
-        />
-      </div>
+      <CompactChart
+        bars={shownBars}
+        maBars={adjusted}
+        enabledMas={enabledMas}
+        p0={p0}
+        buyPrices={buyPrices}
+        opposite={opposite}
+        halfBar={halfBar}
+        height={height}
+        expiryDate={expiryDate}
+      />
     </div>
   )
 }
 
-interface ContractCardProps {
-  contract: MultipleChartContract
+function OppositeContractChart({
+  expiryDate,
+  callPut,
+  opposite,
+  fullSeries,
+  enabledMas,
+  height,
+}: {
+  expiryDate: string
+  callPut: 'CALL' | 'PUT'
+  opposite: S1ChartPair
+  fullSeries: boolean
   enabledMas: Set<MaPeriod>
-  onOpen: (contract: MultipleChartContract) => void
-  weekMode?: boolean
-  gapAdjust?: boolean
-  priorToExpiry?: boolean
+  height: number
+}) {
+  const { bars, error } = useSeriesBars(expiryDate, opposite.code, true)
+
+  return (
+    <div className="multiple-chart-panel multiple-opposite-panel">
+      <div className="multiple-chart-panel-label">S1 반대편 · {callPut} · {opposite.code}</div>
+      {error || !bars ? (
+        <div className="multiple-card-placeholder">{error || '반대편 분봉 로딩 중…'}</div>
+      ) : (
+        <ExpiryContractChart
+          bars={bars}
+          expiryDate={expiryDate}
+          recordedP0={opposite.p0}
+          opposite={opposite}
+          enabledMas={enabledMas}
+          fullSeries={fullSeries}
+          height={height}
+        />
+      )}
+    </div>
+  )
+}
+
+function ContractCharts({
+  contract,
+  fills,
+  fullSeries,
+  enabledMas,
+  visible,
+  height = 320,
+}: ContractChartProps & { enabledMas: Set<MaPeriod>; visible: boolean; height?: number }) {
+  const { expiryDate, code } = contract
+  const { bars, error } = useSeriesBars(expiryDate, code, visible)
+  const opposite = fills?.opposite ?? contract.s1Pair
+
+  return (
+    <div className={opposite && visible ? 'multiple-chart-pair has-opposite' : 'multiple-chart-pair'}>
+      <div className="multiple-chart-panel">
+        {opposite && <div className="multiple-chart-panel-label">선택 종목 · {contract.callPut} · {code}</div>}
+        {error || !bars ? (
+          <div className="multiple-card-placeholder">
+            {error || (visible ? '분봉 로딩 중…' : '스크롤하면 표시')}
+          </div>
+        ) : (
+          <ExpiryContractChart
+            bars={bars}
+            expiryDate={expiryDate}
+            recordedP0={fills?.p0 ?? opposite?.ownP0}
+            buyPrices={fills?.buyPrices}
+            showNoFills={fills !== undefined}
+            enabledMas={enabledMas}
+            fullSeries={fullSeries}
+            height={height}
+          />
+        )}
+      </div>
+      {visible && opposite && (
+        <OppositeContractChart
+          key={opposite.code}
+          expiryDate={expiryDate}
+          callPut={contract.callPut === 'CALL' ? 'PUT' : 'CALL'}
+          opposite={opposite}
+          fullSeries={fullSeries}
+          enabledMas={enabledMas}
+          height={height}
+        />
+      )}
+      {visible && !opposite && fills !== undefined && (
+        <small className="multiple-pair-status">{contract.s1Pair === undefined
+          ? 'S1 후보 기록을 확인할 수 없습니다.'
+          : 'S1 반대편 짝 기록 없음'}</small>
+      )}
+    </div>
+  )
 }
 
 function ContractCard({
   contract,
+  fills,
+  fullSeries,
   enabledMas,
   onOpen,
-  weekMode = false,
-  gapAdjust = false,
-  priorToExpiry = false,
-}: ContractCardProps) {
+}: ContractChartProps & {
+  enabledMas: Set<MaPeriod>
+  onOpen: (contract: MultipleChartContract) => void
+}) {
   const cardRef = useRef<HTMLButtonElement>(null)
   const [visible, setVisible] = useState(false)
-  const [bars, setBars] = useState<OptionBar[] | null>(null)
-  const [error, setError] = useState('')
 
   useEffect(() => {
     const node = cardRef.current
@@ -388,26 +533,7 @@ function ContractCard({
     return () => observer.disconnect()
   }, [visible])
 
-  useEffect(() => {
-    if (!visible) return
-    const controller = new AbortController()
-    const loader = weekMode || priorToExpiry ? loadSeriesBars : loadBars
-    loader(contract.expiryDate, contract.code, controller.signal)
-      .then((loaded) => setBars(loaded))
-      .catch((reason: unknown) => {
-        if (!isAbortError(reason)) {
-          setError(reason instanceof Error ? reason.message : '분봉 조회 실패')
-        }
-      })
-    return () => controller.abort()
-  }, [visible, contract.expiryDate, contract.code, weekMode, priorToExpiry])
-
-  const chartBars = useMemo(() => {
-    if (!bars) return bars
-    if (weekMode && gapAdjust) return gapAdjustBars(bars)
-    return bars
-  }, [bars, weekMode, gapAdjust])
-
+  const date = formatDate(contract.expiryDate)
   return (
     <button
       className="multiple-contract-card"
@@ -417,50 +543,23 @@ function ContractCard({
     >
       <div className="multiple-card-head">
         <div>
-          <strong>{formatDate(contract.expiryDate)}</strong>
-          <span className={`cp-tag ${contract.callPut.toLowerCase()}`}>
-            {contract.callPut}
-          </span>
+          <time className="multiple-expiry-date" dateTime={date}>{date}</time>
+          <span className={'cp-tag ' + contract.callPut.toLowerCase()}>{contract.callPut}</span>
         </div>
         <div className="multiple-card-metric">
           <span>{contract.maxMultiple.toFixed(1)}×</span>
           <small>행사가 {contract.strike ?? '—'}</small>
         </div>
       </div>
-      <div
-        className={`multiple-card-chart${priorToExpiry ? ' is-dual' : ''}`}
-      >
-        {error ? (
-          <div className="multiple-card-placeholder">{error}</div>
-        ) : priorToExpiry ? (
-          bars ? (
-            <DualExpiryCharts
-              bars={bars}
-              enabledMas={enabledMas}
-              expiryDate={contract.expiryDate}
-            />
-          ) : (
-            <div className="multiple-card-placeholder">
-              {visible ? '분봉 로딩 중…' : '스크롤하면 표시'}
-            </div>
-          )
-        ) : chartBars && chartBars.length ? (
-          <CompactChart
-            bars={chartBars}
-            enabledMas={enabledMas}
-            entryPrice={
-              weekMode && gapAdjust ? null : contract.firstEligibleLow
-            }
-            weekMode={weekMode}
-          />
-        ) : (
-          <div className="multiple-card-placeholder">
-            {visible ? '분봉 로딩 중…' : '스크롤하면 표시'}
-          </div>
-        )}
-      </div>
+      <ContractCharts
+        contract={contract}
+        fills={fills}
+        enabledMas={enabledMas}
+        fullSeries={fullSeries}
+        visible={visible}
+      />
       <div className="multiple-card-foot">
-        <span>진입 {formatMinute(contract.firstEligibleTime)}</span>
+        <span>탐색 기준 {formatMinute(contract.firstEligibleTime)}</span>
         <span>2배 {formatMinute(contract.target2xTime)}</span>
         <span>최고 {formatMinute(contract.maxMultipleTime)}</span>
       </div>
@@ -468,45 +567,15 @@ function ContractCard({
   )
 }
 
-interface DetailModalProps {
-  contract: MultipleChartContract
-  onClose: () => void
-  weekMode?: boolean
-  gapAdjust?: boolean
-  priorToExpiry?: boolean
-}
-
 function DetailModal({
   contract,
+  fills,
+  fullSeries,
   onClose,
-  weekMode = false,
-  gapAdjust = false,
-  priorToExpiry = false,
-}: DetailModalProps) {
-  const [bars, setBars] = useState<OptionBar[] | null>(null)
-  const [error, setError] = useState('')
+}: ContractChartProps & { onClose: () => void }) {
   const [enabledMas, setEnabledMas] = useState<Set<MaPeriod>>(
     () => new Set<MaPeriod>([5, 20, 60]),
   )
-
-  useEffect(() => {
-    const controller = new AbortController()
-    const loader = weekMode || priorToExpiry ? loadSeriesBars : loadBars
-    loader(contract.expiryDate, contract.code, controller.signal)
-      .then((loaded) => setBars(loaded))
-      .catch((reason: unknown) => {
-        if (!isAbortError(reason)) {
-          setError(reason instanceof Error ? reason.message : '분봉 조회 실패')
-        }
-      })
-    return () => controller.abort()
-  }, [contract.expiryDate, contract.code, weekMode, priorToExpiry])
-
-  const chartBars = useMemo(() => {
-    if (!bars) return bars
-    if (weekMode && gapAdjust) return gapAdjustBars(bars)
-    return bars
-  }, [bars, weekMode, gapAdjust])
 
   function toggleMa(period: MaPeriod) {
     setEnabledMas((current) => {
@@ -517,17 +586,7 @@ function DetailModal({
     })
   }
 
-  const priceLines = useMemo(() => {
-    if (contract.firstEligibleLow == null) return []
-    return [
-      {
-        price: contract.firstEligibleLow,
-        color: '#0f766e',
-        title: '진입가',
-      },
-    ]
-  }, [contract.firstEligibleLow])
-
+  const date = formatDate(contract.expiryDate)
   return (
     <div
       className="multiple-modal-backdrop"
@@ -538,24 +597,24 @@ function DetailModal({
         className="multiple-modal"
         onClick={(event) => event.stopPropagation()}
         role="dialog"
+        aria-modal="true"
+        aria-labelledby="multiple-modal-title"
       >
         <div className="multiple-modal-head">
           <div>
-            <h3>{contract.name}</h3>
+            <h3 id="multiple-modal-title">{contract.name}</h3>
             <p>
-              {formatDate(contract.expiryDate)} · {contract.callPut} · 행사가{' '}
+              <time className="multiple-expiry-date" dateTime={date}>{date}</time> · {contract.callPut} · 행사가{' '}
               {contract.strike ?? '—'} · 최대 {contract.maxMultiple.toFixed(2)}×
             </p>
           </div>
-          <button onClick={onClose} type="button">
-            닫기
-          </button>
+          <button onClick={onClose} type="button">닫기</button>
         </div>
         <div className="ma-controls">
           <span>이동평균</span>
           {MA_PERIODS.map((period) => (
             <button
-              className={enabledMas.has(period) ? `ma-${period} active` : ''}
+              className={enabledMas.has(period) ? 'ma-' + period + ' active' : ''}
               key={period}
               onClick={() => toggleMa(period)}
               type="button"
@@ -565,133 +624,284 @@ function DetailModal({
           ))}
         </div>
         <div className="multiple-modal-chart">
-          {error ? (
-            <div className="multiple-card-placeholder">{error}</div>
-          ) : priorToExpiry ? (
-            bars ? (
-              <DualExpiryCharts
-                bars={bars}
-                enabledMas={enabledMas}
-                expiryDate={contract.expiryDate}
-                height={300}
-              />
-            ) : (
-              <div className="multiple-card-placeholder">분봉 로딩 중…</div>
-            )
-          ) : chartBars && chartBars.length ? (
-            weekMode ? (
-              <CompactChart
-                bars={chartBars}
-                enabledMas={enabledMas}
-                entryPrice={gapAdjust ? null : contract.firstEligibleLow}
-                height={440}
-                weekMode
-              />
-            ) : (
-              <OptionChart
-                bars={chartBars}
-                enabledMas={enabledMas}
-                priceLines={priceLines}
-                showViewportControls
-              />
-            )
-          ) : (
-            <div className="multiple-card-placeholder">분봉 로딩 중…</div>
-          )}
+          <ContractCharts
+            contract={contract}
+            fills={fills}
+            enabledMas={enabledMas}
+            fullSeries={fullSeries}
+            visible
+            height={440}
+          />
         </div>
       </div>
     </div>
   )
 }
 
-const DEFAULT_RUNGS = [2, 3, 5, 10]
+type MultipleRange = { min: number; max: number }
+type MultipleRangeLimits = { [Bound in keyof MultipleRange]: number | null }
+const DEFAULT_MULTIPLE_RANGE: MultipleRange = { min: 1.5, max: 6 }
+const MULTIPLE_SLIDER_STEPS = 1000
+const MULTIPLE_RANGE_LABEL = { min: '최소', max: '최대' }
+const MULTIPLE_RANGE_BOUNDS = ['min', 'max'] as const
 
-interface MultipleChartsPageProps {
-  weekMode?: boolean
+function resolveMultipleRange(limits: MultipleRangeLimits): MultipleRange {
+  return { min: limits.min ?? 1, max: limits.max ?? MULTIPLE_CHART_MAX }
 }
 
-export function MultipleChartsPage({
-  weekMode = false,
-}: MultipleChartsPageProps = {}) {
+function isValidMultiple(value: number) {
+  return Number.isFinite(value) && value >= 1 && value <= MULTIPLE_CHART_MAX
+}
+
+// A log scale leaves room to adjust the common 1~10× range while reaching 1000×.
+function multiplePosition(value: number) {
+  return Math.log(value) / Math.log(MULTIPLE_CHART_MAX)
+}
+
+function MultipleRangeFilter({
+  limits,
+  onChange,
+}: {
+  limits: MultipleRangeLimits
+  onChange: (limits: MultipleRangeLimits) => void
+}) {
+  const [draft, setDraft] = useState({
+    min: String(limits.min ?? DEFAULT_MULTIPLE_RANGE.min),
+    max: String(limits.max ?? DEFAULT_MULTIPLE_RANGE.max),
+  })
+  const [error, setError] = useState('')
+  const range = resolveMultipleRange(limits)
+  const lower = multiplePosition(range.min)
+  const upper = multiplePosition(range.max)
+  const hasLimit = limits.min !== null || limits.max !== null
+
+  function applyLimits(next: MultipleRangeLimits) {
+    setDraft((current) => ({
+      min: next.min === null ? current.min : String(next.min),
+      max: next.max === null ? current.max : String(next.max),
+    }))
+    setError('')
+    onChange(next)
+  }
+
+  function setBound(bound: keyof MultipleRange, value: number) {
+    applyLimits({
+      ...limits,
+      [bound]: bound === 'min' ? Math.min(value, range.max) : Math.max(value, range.min),
+    })
+  }
+
+  function toggleBound(bound: keyof MultipleRange, checked: boolean) {
+    if (checked) {
+      const value = Number(draft[bound])
+      setBound(bound, isValidMultiple(value) ? value : DEFAULT_MULTIPLE_RANGE[bound])
+    } else {
+      applyLimits({ ...limits, [bound]: null })
+    }
+  }
+
+  function updateThumb(bound: keyof MultipleRange, position: number) {
+    if (limits[bound] === null) return
+    setBound(bound, Math.round(MULTIPLE_CHART_MAX ** position * 100) / 100)
+  }
+
+  function clickTrack(event: PointerEvent<HTMLDivElement>) {
+    if (!hasLimit || event.target instanceof HTMLInputElement || event.button !== 0) return
+    const rail = event.currentTarget.querySelector('.multiple-range-rail')
+    if (!rail) return
+    const { left, width } = rail.getBoundingClientRect()
+    const position = Math.min(1, Math.max(0, (event.clientX - left) / width))
+    const useMin = limits.min !== null && (limits.max === null || position < (lower + upper) / 2)
+    updateThumb(useMin ? 'min' : 'max', position)
+  }
+
+  function applyDraft() {
+    const next = {
+      min: limits.min === null ? null : Number(draft.min),
+      max: limits.max === null ? null : Number(draft.max),
+    }
+    const { min, max } = resolveMultipleRange(next)
+    if (!isValidMultiple(min) || !isValidMultiple(max)) {
+      setError('최소·최대 배수를 1~' + MULTIPLE_CHART_MAX.toLocaleString() + ' 사이로 입력하세요.')
+      return
+    }
+    if (min > max) {
+      setError('최대 배수는 최소 배수 이상이어야 합니다.')
+      return
+    }
+    applyLimits(next)
+  }
+
+  return (
+    <div className="multiple-range-control" role="group" aria-labelledby="multiple-range-title">
+      <div className="multiple-range-heading">
+        <span id="multiple-range-title">배수 범위</span>
+        <strong>{range.min}~{range.max}배</strong>
+      </div>
+      <div className="multiple-range-track" aria-disabled={!hasLimit} onPointerDown={clickTrack}>
+        <div className="multiple-range-rail" aria-hidden="true">
+          <div style={{ left: lower * 100 + '%', right: (1 - upper) * 100 + '%' }} />
+        </div>
+        {MULTIPLE_RANGE_BOUNDS.map((bound) => (
+          <input
+            aria-label={MULTIPLE_RANGE_LABEL[bound] + ' 배수 슬라이더'}
+            aria-valuetext={range[bound] + '배'}
+            className={'multiple-range-slider is-' + bound}
+            disabled={limits[bound] === null}
+            key={bound}
+            max={MULTIPLE_SLIDER_STEPS}
+            min={0}
+            onChange={(event) => updateThumb(bound, Number(event.target.value) / MULTIPLE_SLIDER_STEPS)}
+            type="range"
+            value={Math.round(multiplePosition(range[bound]) * MULTIPLE_SLIDER_STEPS)}
+          />
+        ))}
+      </div>
+      <form className="multiple-range-fields" noValidate onSubmit={(event) => { event.preventDefault(); applyDraft() }}>
+        {MULTIPLE_RANGE_BOUNDS.map((bound) => (
+          <div className="multiple-range-field" key={bound}>
+            <label>
+              <input
+                checked={limits[bound] !== null}
+                onChange={(event) => toggleBound(bound, event.target.checked)}
+                type="checkbox"
+              />
+              {MULTIPLE_RANGE_LABEL[bound]}
+            </label>
+            <input
+              aria-label={MULTIPLE_RANGE_LABEL[bound] + ' 배수'}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'multiple-range-error' : undefined}
+              disabled={limits[bound] === null}
+              inputMode="decimal"
+              min={1}
+              max={MULTIPLE_CHART_MAX}
+              onChange={(event) => {
+                setDraft((current) => ({ ...current, [bound]: event.target.value }))
+                setError('')
+              }}
+              step="any"
+              type="number"
+              value={limits[bound] === null ? range[bound] : draft[bound]}
+            />
+          </div>
+        ))}
+        <button disabled={!hasLimit} type="submit">적용</button>
+      </form>
+      {error && <small id="multiple-range-error" role="alert">{error}</small>}
+    </div>
+  )
+}
+
+export function MultipleChartsPage() {
   const [band, setBand] = useState<Band>('low')
-  const [gapAdjust, setGapAdjust] = useState(false)
-  const [priorToExpiry, setPriorToExpiry] = useState(false)
+  const [fullSeries, setFullSeries] = useState(false)
   const [summary, setSummary] = useState<MultipleChartsSummaryResponse | null>(
     null,
   )
-  const [multiple, setMultiple] = useState(10)
-  const [customMultiple, setCustomMultiple] = useState('')
-  const [mode, setMode] = useState<Mode>('union')
+  const [limits, setLimits] = useState<MultipleRangeLimits>(DEFAULT_MULTIPLE_RANGE)
   const [callPut, setCallPut] = useState<CallPutFilter>('ALL')
   const [year, setYear] = useState<string>('ALL')
   const [enabledMas, setEnabledMas] = useState<Set<MaPeriod>>(
     () => new Set<MaPeriod>([5, 20, 60]),
   )
-  const [contracts, setContracts] = useState<MultipleChartContract[]>([])
-  const [meta, setMeta] = useState<{
-    contractCount: number
-    expiryDayCount: number
-    truncated: boolean
+  const [result, setResult] = useState<{
+    key: string
+    response?: MultipleChartsContractsResponse
+    error?: string
   } | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const [summaryError, setSummaryError] = useState('')
   const [selected, setSelected] = useState<MultipleChartContract | null>(null)
+  const [fillsByContract, setFillsByContract] = useState<Map<string, ContractFills> | null>(null)
+  const [fillsError, setFillsError] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    // All S1 target multiples share the same entry ledger.
+    fetchStrategyTradeRecords('S1-v0.2', false, controller.signal)
+      .then(({ records }) => {
+        if (controller.signal.aborted) return
+        const fills = new Map<string, ContractFills>()
+        for (const record of records) {
+          const key = contractKey(record.date, record.code)
+          const previous = fills.get(key)
+          const prices = record.trades.filter((trade) => trade.side === 'BUY').map((trade) => trade.price)
+          const signal = record.pairSignal
+          fills.set(key, {
+            p0: signal?.ownP0 ?? previous?.p0 ?? null,
+            buyPrices: [...new Set([...(previous?.buyPrices ?? []), ...prices])],
+            opposite: signal
+              ? { code: signal.code, ownP0: signal.ownP0, p0: signal.p0, halfMinute: signal.minute }
+              : previous?.opposite ?? null,
+          })
+        }
+        setFillsByContract(fills)
+      })
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted && !isAbortError(reason)) {
+          setFillsError('S1 매수가 기록을 불러오지 못했습니다.')
+        }
+      })
+    return () => controller.abort()
+  }, [])
+
+  function fillsFor(contract: MultipleChartContract) {
+    return fillsByContract ? fillsByContract.get(contractKey(contract.expiryDate, contract.code)) ?? null : undefined
+  }
 
   useEffect(() => {
     const controller = new AbortController()
     fetchMultipleChartsSummary(band, controller.signal)
-      .then((response) => setSummary(response))
+      .then((response) => {
+        if (!controller.signal.aborted) {
+          setSummary(response)
+          setSummaryError('')
+        }
+      })
       .catch((reason: unknown) => {
         if (!isAbortError(reason)) {
-          setError(reason instanceof Error ? reason.message : '요약 조회 실패')
+          setSummaryError(reason instanceof Error ? reason.message : '요약 조회 실패')
         }
       })
     return () => controller.abort()
   }, [band])
 
-  const upperExclusive = useMemo(() => {
-    if (mode !== 'exact') return null
-    const rungs = summary?.standardRungs ?? []
-    const match = rungs.find((rung) => Math.abs(rung.multiple - multiple) < 1e-6)
-    if (match) return match.upperExclusive
-    // 자유 배수의 정확 구간은 다음 정수 배수 바로 아래로 근사한다.
-    return multiple + 1
-  }, [mode, multiple, summary])
+  const { min: multipleMin, max: multipleMax } = resolveMultipleRange(limits)
+  const queryKey = [band, callPut, year, multipleMin, multipleMax].join(':')
+  const loading = result?.key !== queryKey
+  const meta = result?.response
+  const contracts = meta?.contracts ?? []
+  const error = (!loading && result?.error) || summaryError
 
   useEffect(() => {
     const controller = new AbortController()
-    setLoading(true)
-    setError('')
-    fetchMultipleChartsContracts(
-      {
-        multipleMin: multiple,
-        multipleMax: upperExclusive ?? undefined,
-        callPut,
-        band,
-        yearFrom: year === 'ALL' ? null : year,
-        yearTo: year === 'ALL' ? null : year,
-        limit: 600,
-      },
-      controller.signal,
-    )
-      .then((response) => {
-        setContracts(response.contracts)
-        setMeta({
-          contractCount: response.contractCount,
-          expiryDayCount: response.expiryDayCount,
-          truncated: response.truncated,
+    const timer = window.setTimeout(() => {
+      fetchMultipleChartsContracts(
+        {
+          multipleMin,
+          multipleMaxInclusive: multipleMax,
+          callPut,
+          band,
+          yearFrom: year === 'ALL' ? null : year,
+          yearTo: year === 'ALL' ? null : year,
+          limit: 600,
+        },
+        controller.signal,
+      )
+        .then((response) => {
+          if (!controller.signal.aborted) setResult({ key: queryKey, response })
         })
-      })
-      .catch((reason: unknown) => {
-        if (!isAbortError(reason)) {
-          setError(reason instanceof Error ? reason.message : '계약 조회 실패')
-          setContracts([])
-          setMeta(null)
-        }
-      })
-      .finally(() => setLoading(false))
-    return () => controller.abort()
-  }, [multiple, upperExclusive, callPut, band, year])
+        .catch((reason: unknown) => {
+          if (!controller.signal.aborted && !isAbortError(reason)) {
+            setResult({ key: queryKey, error: reason instanceof Error ? reason.message : '계약 조회 실패' })
+          }
+        })
+    }, 180)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [multipleMin, multipleMax, callPut, band, year, queryKey])
 
   function toggleMa(period: MaPeriod) {
     setEnabledMas((current) => {
@@ -702,22 +912,13 @@ export function MultipleChartsPage({
     })
   }
 
-  function applyCustomMultiple() {
-    const value = Number(customMultiple)
-    if (Number.isFinite(value) && value >= 1) {
-      setMultiple(value)
-    }
-  }
-
-  const rungStats = summary?.standardRungs ?? []
-
   return (
     <section className="multiple-charts-page">
-      <div className="error-banner" hidden={!error}>
-        {error}
-      </div>
+      {error && <div className="error-banner" role="alert">{error}</div>}
+      {fillsError && <div className="error-banner" role="alert">{fillsError}</div>}
 
       <div className="multiple-controls">
+        <MultipleRangeFilter limits={limits} onChange={setLimits} />
         <div className="control-group">
           <span>가격대(기준)</span>
           <div className="segmented">
@@ -734,71 +935,6 @@ export function MultipleChartsPage({
               type="button"
             >
               1.00~5.00
-            </button>
-          </div>
-        </div>
-
-        <div className="control-group">
-          <span>배수(이상)</span>
-          <div className="segmented wrap">
-            {DEFAULT_RUNGS.map((rung) => {
-              const stat = rungStats.find(
-                (item) => Math.abs(item.multiple - rung) < 1e-6,
-              )
-              const count =
-                mode === 'exact'
-                  ? stat?.exactContractCount
-                  : stat?.unionContractCount
-              return (
-                <button
-                  className={
-                    Math.abs(multiple - rung) < 1e-6 ? 'active' : ''
-                  }
-                  key={rung}
-                  onClick={() => setMultiple(rung)}
-                  type="button"
-                >
-                  {rung}×{count != null ? ` (${count})` : ''}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-
-        <div className="control-group">
-          <span>자유 배수</span>
-          <div className="custom-multiple">
-            <input
-              inputMode="decimal"
-              onChange={(event) => setCustomMultiple(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') applyCustomMultiple()
-              }}
-              placeholder="예: 6, 7"
-              value={customMultiple}
-            />
-            <button onClick={applyCustomMultiple} type="button">
-              적용
-            </button>
-          </div>
-        </div>
-
-        <div className="control-group">
-          <span>집합</span>
-          <div className="segmented">
-            <button
-              className={mode === 'union' ? 'active' : ''}
-              onClick={() => setMode('union')}
-              type="button"
-            >
-              이상(합집합)
-            </button>
-            <button
-              className={mode === 'exact' ? 'active' : ''}
-              onClick={() => setMode('exact')}
-              type="button"
-            >
-              정확히(차집합)
             </button>
           </div>
         </div>
@@ -844,35 +980,15 @@ export function MultipleChartsPage({
       </div>
 
       <div className="multiple-week-options">
-        {weekMode ? (
-          <>
-            <label className="gap-toggle">
-              <input
-                checked={gapAdjust}
-                disabled={priorToExpiry}
-                onChange={(event) => setGapAdjust(event.target.checked)}
-                type="checkbox"
-              />
-              <span>갭보정(야간 갭 제거, 상장일~만기 연속)</span>
-            </label>
-            <small>
-              체크 해제 = 원본(갭 있음) · 체크 = 전일 종가에 당일 시가를 맞춘 비례보정
-            </small>
-          </>
-        ) : null}
         <label className="gap-toggle">
           <input
-            checked={priorToExpiry}
-            onChange={(event) => setPriorToExpiry(event.target.checked)}
+            checked={fullSeries}
+            onChange={(event) => setFullSeries(event.target.checked)}
             type="checkbox"
           />
-          <span>만기일 전날~당일 보기(원본·갭보정 함께)</span>
+          <span>상장일부터 전체 보기</span>
         </label>
-        <small>
-          체크 = 만기일 전날부터 당일까지를 “배수별 만기일 차트(원본)”와 “배수별 만기일
-          차트(갭보정)” 두 개로 함께 표시. 전날이 이어붙지 않는 계약은 당일 하루만 나와
-          바로 구분됩니다.
-        </small>
+        <small>만기일 가격을 기준으로 전일 종가와 다음 날 시가를 이어 붙입니다. 반대편과 매수가는 S1 기록을 사용합니다.</small>
       </div>
 
       <div className="multiple-ma-legend">
@@ -895,7 +1011,7 @@ export function MultipleChartsPage({
           <span>불러오는 중…</span>
         ) : meta ? (
           <span>
-            {mode === 'union' ? '이상' : '정확'} {multiple}× ·{' '}
+            {multipleMin}~{multipleMax}배 ·{' '}
             <strong>{meta.contractCount.toLocaleString()}</strong>개 계약 ·{' '}
             <strong>{meta.expiryDayCount.toLocaleString()}</strong>개 만기일
             {meta.truncated ? ` · 최근 ${contracts.length}개만 표시` : ''}
@@ -911,11 +1027,10 @@ export function MultipleChartsPage({
           <ContractCard
             contract={contract}
             enabledMas={enabledMas}
-            gapAdjust={gapAdjust}
-            key={`${contract.expiryDate}:${contract.code}`}
+            fills={fillsFor(contract)}
+            fullSeries={fullSeries}
+            key={contractKey(contract.expiryDate, contract.code)}
             onOpen={setSelected}
-            priorToExpiry={priorToExpiry}
-            weekMode={weekMode}
           />
         ))}
         {!loading && contracts.length === 0 ? (
@@ -928,10 +1043,10 @@ export function MultipleChartsPage({
       {selected ? (
         <DetailModal
           contract={selected}
-          gapAdjust={gapAdjust}
+          fills={fillsFor(selected)}
+          fullSeries={fullSeries}
+          key={contractKey(selected.expiryDate, selected.code)}
           onClose={() => setSelected(null)}
-          priorToExpiry={priorToExpiry}
-          weekMode={weekMode}
         />
       ) : null}
     </section>

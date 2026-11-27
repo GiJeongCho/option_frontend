@@ -15,8 +15,10 @@ import {
 import type {
   MarketContextResponse,
   OptionBar,
+  OptionContract,
   StrategyChartLevel,
   StrategyTrade,
+  StrategyTradeRecord,
   StrategyTradeRecordsResponse,
 } from '../types'
 import {
@@ -29,6 +31,12 @@ import {
   type OptionChartPriceLine,
 } from './OptionChart'
 import { MarketContextChart } from './MarketContextChart'
+import {
+  daySessionGrid, findMA120Cross, findMA5MA120Cross, findP0Observation, gapAdjustedPriorDay,
+  movingAverage, P0_START_MINUTE as OBS_START_MIN, P0_END_MINUTE as OBS_END_MIN,
+  P0_BAND_HIGH, P0_BAND_LOW,
+} from '../optionIndicators'
+import { buildMA120SignalMarker, buildTradeMarkerDetails, tradeMarkerLabel } from '../strategyTradeAnnotations'
 
 function money(value: number, withSign = false) {
   const sign = withSign && value > 0 ? '+' : ''
@@ -45,6 +53,22 @@ function minuteLabel(value: number) {
   ).padStart(2, '0')}`
 }
 
+function nextMinute(value: number) {
+  const total = Math.floor(value / 100) * 60 + value % 100 + 1
+  return Math.floor(total / 60) * 100 + total % 60
+}
+
+function priceLabel(value: number) {
+  return value.toLocaleString('ko-KR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 4,
+  })
+}
+
+function resultUpdatedLabel(value?: string) {
+  return value ? `${new Date(value).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', hour12: false })} KST` : ''
+}
+
 function tradeLabel(trade: StrategyTrade) {
   if (
     trade.side === 'EXPIRE' &&
@@ -54,7 +78,7 @@ function tradeLabel(trade: StrategyTrade) {
   }
   if (trade.side === 'EXPIRE') return '만기 잔량 0원'
   const stage = trade.stage > 0 ? ` ${trade.stage}차` : ''
-  return `${trade.side}${stage} ${trade.quantity}계약 @ ${trade.price.toFixed(2)}`
+  return `${trade.side}${stage} ${trade.quantity}계약 @ ${priceLabel(trade.price)}`
 }
 
 function reasonLabel(value: string) {
@@ -101,37 +125,6 @@ const STRATEGY_LEVEL_COLORS: Record<StrategyChartLevel['key'], string> = {
 
 const DAY_OPEN_MINUTE = 900 // 매매·표시는 09:00부터(08:45~08:59 장전단일가 제외)
 
-// 거래일 series(야간 제외 day 분봉)에서 '바로 전 거래일'만 뽑아, 그 전일 종가가
-// 현재일 첫 시가에 이어지도록 비례 보정한다. 현재일 캔들·가격은 건드리지 않고
-// 전일만 스케일해 붙이므로 실제 매수·매도가는 그대로 유지된다. 09:00 이전은 제외.
-function gapAdjustedPriorDay(
-  seriesBars: OptionBar[],
-  currentDate: string,
-  currentFirstOpen: number,
-): OptionBar[] {
-  const priorDates = seriesBars
-    .map((bar) => bar.tradingDate)
-    .filter((date): date is string => !!date && date < currentDate)
-  if (priorDates.length === 0) return []
-  const priorDay = priorDates.reduce((a, b) => (a > b ? a : b))
-  const priorBars = seriesBars.filter(
-    (bar) => bar.tradingDate === priorDay && bar.sortKey >= DAY_OPEN_MINUTE,
-  )
-  if (priorBars.length === 0 || currentFirstOpen <= 0) return priorBars
-  const lastClose = [...priorBars]
-    .reverse()
-    .find((bar) => bar.close > 0)?.close
-  if (!lastClose || lastClose <= 0) return priorBars
-  const factor = currentFirstOpen / lastClose
-  return priorBars.map((bar) => ({
-    ...bar,
-    open: bar.open * factor,
-    high: bar.high * factor,
-    low: bar.low * factor,
-    close: bar.close * factor,
-  }))
-}
-
 function branchLabel(value: string) {
   if (value === 'EARLY_CONFIRMED') return '09:30 이전 1.5배 확인'
   if (value === 'EARLY_FAILED') return '09:30 미확인'
@@ -139,25 +132,129 @@ function branchLabel(value: string) {
   return value
 }
 
-// --- S8 반대편(신호) 대표종목 산출: 엔진(p0_of / signal_rep / half_index)과 동일 규칙 ---
-const OBS_START_MIN = 900 // 09:00
-const OBS_END_MIN = 910 // 09:10
-const P0_BAND_LOW = 0.4
-const P0_BAND_HIGH = 1.2
-
-// p0_of: 09:00~09:10 중 첫 실제봉의 (시·종·고·저) 가운데 0.40~1.20 밴드 첫 값이 P0.
 function computeP0(bars: OptionBar[]): number | null {
-  for (const bar of bars) {
-    if (bar.synthetic) continue
-    if (bar.sortKey < OBS_START_MIN) continue
-    if (bar.sortKey > OBS_END_MIN) break
-    for (const price of [bar.open, bar.close, bar.high, bar.low]) {
-      if (price != null && price >= P0_BAND_LOW && price <= P0_BAND_HIGH) {
-        return price
-      }
-    }
+  return findP0Observation(bars)?.price ?? null
+}
+
+interface P0ExportContext {
+  minute: number
+  field: string
+  dayOpen: number | null
+  detail: string
+  maCross?: ReturnType<typeof findMA120Cross>
+}
+
+function p0ExportKey(record: StrategyTradeRecord) {
+  return `${record.date}:${record.code}`
+}
+
+function mainSourceBars(bars: OptionBar[]) {
+  return bars.filter((bar) => !bar.synthetic && bar.volume > 0 && bar.sortKey >= 900 && bar.sortKey <= 1519 &&
+    Math.min(bar.open, bar.high, bar.low, bar.close) > 0 &&
+    bar.high >= Math.max(bar.open, bar.low, bar.close) && bar.low <= Math.min(bar.open, bar.high, bar.close))
+}
+
+async function loadAdjustedPrior(record: StrategyTradeRecord, code: string, firstOpen: number, signal: AbortSignal, opposite = false) {
+  const saved = record.pairSignal
+  if (/^S1-v0\.[23456]:/.test(record.id)) {
+    const priorDate = saved?.ma120PriorDate
+    const priorCode = opposite ? saved?.signalPriorCode : saved?.ma120PriorCode
+    if (!priorDate || !priorCode) return []
+    const response = await fetchBars(priorDate, priorCode, 'day', signal, true)
+    return gapAdjustedPriorDay(mainSourceBars(response.bars).map((bar) => ({ ...bar, tradingDate: priorDate })), record.date, firstOpen, false)
   }
-  return null
+  const series = await fetchOptionSeriesBars(record.date, code, signal)
+  return gapAdjustedPriorDay(series.bars, record.date, firstOpen)
+}
+
+function verifiedMainCross(record: StrategyTradeRecord, bars: OptionBar[], prior: OptionBar[]) {
+  const saved = record.pairSignal
+  if (!saved?.ma120CrossMinute || saved.ma120CrossClose == null || saved.ma120CrossValue == null ||
+      saved.ma120CrossPrevClose == null || saved.ma120CrossPrevValue == null) return null
+  const current = daySessionGrid(mainSourceBars(bars), false)
+  const all = [...prior, ...current]
+  const actual = current.find((bar) => !bar.synthetic && bar.sortKey === saved.ma120CrossMinute)
+  if (!actual) return null
+  const index = all.findIndex((bar) => bar.time === actual.time)
+  const mas = new Map(movingAverage(all, 120).map((point) => [point.time, point.value]))
+  const previous = all[index - 1]
+  const value = mas.get(actual.time)
+  const previousValue = previous ? mas.get(previous.time) : undefined
+  if (!previous || value == null || previousValue == null ||
+      Math.abs(actual.close - saved.ma120CrossClose) > 1e-9 || Math.abs(value - saved.ma120CrossValue) > 1e-9 ||
+      Math.abs(previous.close - saved.ma120CrossPrevClose) > 1e-9 || Math.abs(previousValue - saved.ma120CrossPrevValue) > 1e-9 ||
+      saved.ma120CrossMinute < saved.minute || saved.ma120CrossPrevClose > saved.ma120CrossPrevValue ||
+      saved.ma120CrossClose <= saved.ma120CrossValue) return null
+  return { minute: saved.ma120CrossMinute, close: saved.ma120CrossClose, value: saved.ma120CrossValue,
+    ma5: null, orderReadyMinute: saved.orderReadyMinute ?? nextMinute(saved.ma120CrossMinute) }
+}
+
+async function loadP0ExportContexts(
+  records: StrategyTradeRecord[],
+  signal: AbortSignal,
+  onProgress: (done: number, total: number) => void,
+) {
+  const uniqueRecords = [...new Map(records
+    .filter((record) => record.pairSignal)
+    .map((record) => [p0ExportKey(record), record])).values()]
+  const contexts = new Map<string, P0ExportContext>()
+  let nextIndex = 0
+  let done = 0
+  onProgress(0, uniqueRecords.length)
+  await Promise.all(Array.from({ length: Math.min(4, uniqueRecords.length) }, async () => {
+    while (nextIndex < uniqueRecords.length) {
+      signal.throwIfAborted()
+      const record = uniqueRecords[nextIndex++]
+      const saved = record.pairSignal!
+      const response = await fetchBars(record.date, record.code, 'day', signal, true)
+      if (/^S1-v0\.[23456]:/.test(record.id)) response.bars = mainSourceBars(response.bars)
+      const observation = findP0Observation(response.bars)
+      if (
+        !observation || observation.minute !== saved.ownP0Minute ||
+        Math.abs(observation.price - saved.ownP0) > 1e-9
+      ) {
+        throw new Error(`${dateLabel(record.date)} ${record.code}: 저장된 P0와 원본 분봉이 일치하지 않습니다.`)
+      }
+      const dayOpen = response.bars.find(
+        (bar) => !bar.synthetic && bar.sortKey === OBS_START_MIN,
+      )?.open ?? null
+      const openDetail = dayOpen == null
+        ? '09:00에 실제 거래 분봉이 없음. '
+        : `09:00 시가 ${priceLabel(dayOpen)}. ${dayOpen < P0_BAND_LOW
+          ? '0.40 미만이라 P0로 선택하지 않음'
+          : dayOpen > P0_BAND_HIGH ? '1.20 초과라 P0로 선택하지 않음' : '관측 범위 안의 가격'}. `
+      const detail = 'P0는 매수가가 아닌 09:00~09:10 관측 기준가. ' + openDetail +
+        (observation.minute > OBS_START_MIN
+          ? '이전 관측 분봉에는 0.40~1.20에 해당하는 가격이 없어 건너뜀. ' : '') +
+        `${minuteLabel(observation.minute)} 분봉의 ${observation.field} ${priceLabel(observation.price)}를 P0로 확정` +
+        '(분봉은 시간순, 각 봉은 시가→종가→고가→저가 순으로 0.40~1.20의 첫 값 선택). ' +
+        (record.trades.some((trade) => trade.stopPolicy)
+          ? `신규매수 제외선은 P0의 절반 ${priceLabel(saved.ownP0 * 0.5)}이며 손절선과 다름. ` +
+            '각 실제 매수가가 P0 미만이면 가격 손절 없음, P0 이상이면 P0×9.91%를 0.01 단위로 내린 가격에 손절. '
+          : `손절 기준가는 매수가가 아닌 P0의 절반 ${priceLabel(saved.ownP0 * 0.5)}. `) +
+        '08:45~08:59와 야간장은 제외.'
+      let maCross: ReturnType<typeof findMA120Cross> = null
+      const maEntry = record.trades.find((trade) => trade.side === 'BUY' &&
+        (trade.reason === 'PAIR_ENTRY_MA120_CROSS' || trade.reason === 'PAIR_ENTRY_MA5_MA120_CROSS'))
+      if (maEntry) {
+        const current = daySessionGrid(response.bars, !/^S1-v0\.[23456]:/.test(record.id))
+        const prior = await loadAdjustedPrior(record, record.code, current[0]?.open ?? 0, signal)
+        maCross = /^S1-v0\.[23456]:/.test(record.id) ? verifiedMainCross(record, response.bars, prior)
+          : maEntry.reason === 'PAIR_ENTRY_MA5_MA120_CROSS'
+          ? findMA5MA120Cross(response.bars, prior, saved.minute)
+          : findMA120Cross(response.bars, prior, saved.minute, maEntry.stopPolicy ? 1e-9 : 0)
+        if (!maCross || (saved.ma120CrossMinute != null && saved.ma120CrossMinute !== maCross.minute) ||
+            (saved.ma120CrossClose != null && Math.abs(saved.ma120CrossClose - maCross.close) > 1e-9) ||
+            (saved.ma120CrossValue != null && Math.abs(saved.ma120CrossValue - maCross.value) > 1e-9) ||
+            (saved.ma120CrossMa5 != null && (maCross.ma5 == null || Math.abs(saved.ma120CrossMa5 - maCross.ma5) > 1e-9))) {
+          throw new Error(`${dateLabel(record.date)} ${record.code}: 저장된 진입과 갭보정 MA120 돌파 시각을 확인할 수 없습니다.`)
+        }
+      }
+      contexts.set(p0ExportKey(record), { minute: observation.minute, field: observation.field, dayOpen, detail, maCross })
+      onProgress(++done, uniqueRecords.length)
+    }
+  }))
+  return contexts
 }
 
 // half_index(field="close"): 09:10 이후 종가가 0.5×P0 이하로 처음 닿은 분(없으면 null).
@@ -183,22 +280,63 @@ function sideKo(callPut: string) {
   return callPut
 }
 
-function oppositeKo(callPut: string) {
-  if (callPut === 'CALL') return '풋'
-  if (callPut === 'PUT') return '콜'
-  return '반대편'
+function usesFixedP0Pair(strategy: string) {
+  return /^S1-v0\.[23456]$/.test(strategy)
 }
 
-// 매수 행의 '자세히' = 왜 이 종목을 샀는지(구매 로직). S8(하프컷)은 "반대편이 먼저 반토막 →
+function isHalfCutReverseStrategy(strategy: string) {
+  return usesFixedP0Pair(strategy)
+}
+
+function stopPolicyLabel(trade: StrategyTrade) {
+  if (trade.stopPolicy === 'NO_PRICE_STOP') return '가격 손절 없음 · 실제 매수가 < P0'
+  if (trade.stopPolicy === 'P0_0991_FLOOR' && trade.stopPrice != null) {
+    return `가격 손절선 ${priceLabel(trade.stopPrice)} · 실제 매수가 ≥ P0, P0×9.91%를 0.01 단위로 내림`
+  }
+  return ''
+}
+
+function tradeReasonDetail(strategy: string, record: StrategyTradeRecord, trade: StrategyTrade) {
+  const detail = trade.side === 'BUY'
+    ? buyLogicDetail(strategy, record.callPut, trade.reason, record)
+    : reasonDetail(trade.reason)
+  if (!trade.stopPolicy) return detail
+  if (/^S1-v0\.[23456]$/.test(strategy)) {
+    const exit = trade.reason.startsWith('TARGET_')
+      ? '고가가 호가 단위로 올린 목표가를 1호가 초과해야 익절하며, 목표가와 발동 분봉 시가 중 높은 가격으로 청산.'
+      : trade.reason === 'STOP_P0_0991' ? '손절 저가 도달 시 손절선·발동 분봉 시가·고가 중 최솟값에 청산.' : detail
+    return (trade.side === 'BUY' ? detail + ' 수량은 매수원금 기준으로 정하고 원금과 수수료를 체결 후 차감하므로 남은 예산이 소액 음수일 수 있음.' : exit) +
+      ' ' + stopPolicyLabel(trade) + '. 매수 다음 실제 분봉부터 검사하며 같은 봉에서는 손절 우선.'
+  }
+  return detail + ' ' + stopPolicyLabel(trade) + '. ' + (trade.side === 'BUY'
+    ? '시가+1틱이 해당 분봉 고가를 넘으면 건너뜀. 매수 수수료를 포함하여 하루 공유 예산 500만원 이내. '
+    : '') + '청산은 매수 다음 분봉부터 검사하며 같은 봉에서는 손절 우선.'
+}
+
+// Use the exact recorded main-strategy signal.
 // 이 종목(반대편) 매수"라는 방향 전제를 앞에 붙이고, 그 뒤에 체결 분기(아래/120돌파)를 설명한다.
-function buyLogicDetail(strategy: string, callPut: string, reason: string) {
-  const mechanic = reasonDetail(reason)
-  if (strategy.startsWith('S8') && reason.startsWith('PAIR_ENTRY')) {
+function buyLogicDetail(
+  strategy: string, callPut: string, reason: string,
+  record?: StrategyTradeRecord,
+) {
+  const mechanic = /^S1-v0\.[23456]$/.test(strategy)
+    ? (reason === 'PAIR_ENTRY_BELOW_P0' ? '판단 종가가 P0 미만이라 다음 실제 분봉부터 주문. ' : '판단 종가가 P0 이상이라 갭보정 MA120 종가 상향돌파 다음 실제 분봉부터 주문. ') +
+      '시가 10.00 미만은 +0.01, 이상은 +0.05. 고가 초과 및 0.5×P0 이하 체결을 제외하고 거래량의 최대 10%씩 11:00까지 분할 매수.'
+    : reasonDetail(reason)
+  const signal = record?.pairSignal
+  if (usesFixedP0Pair(strategy) && signal && reason.startsWith('PAIR_ENTRY')) {
     return (
-      `${oppositeKo(callPut)} 옵션이 먼저 0.5×P0로 반토막(방향 신호) → ` +
-      `반대편인 ${sideKo(callPut)}을 매수 대상으로 선택. ` +
+      `${sideKo(callPut)} P0 ${signal.ownP0.toFixed(2)}의 반대 짝은 ` +
+      `${signal.code}(${sideKo(signal.callPut)}, P0 ${signal.p0.toFixed(2)}). ` +
+      `같은 만기·주차에서 ${signal.pairRule === 'exact_p0' ? 'P0가 같은' : 'P0가 가장 가까운'} 종목으로 고정. ` +
+      `09:10 이후 처음 확인한 ${minuteLabel(signal.minute)} 종가 ${signal.close.toFixed(2)}가 반대 짝의 ` +
+      `0.5×P0(${(signal.p0 * 0.5).toFixed(3)}) 이하가 되어 매수 신호 발생. ` +
+      `이때 매수 종목 종가 ${signal.decisionClose.toFixed(2)}, 자신의 P0 ${signal.ownP0.toFixed(2)}. ` +
       mechanic
     )
+  }
+  if (usesFixedP0Pair(strategy) && reason.startsWith('PAIR_ENTRY')) {
+    return `이 거래에는 실제 신호 짝 정보가 없습니다. 최신 ${strategy} 결과와 백엔드를 갱신한 뒤 확인해 주세요.`
   }
   return mechanic
 }
@@ -212,8 +350,14 @@ function reasonShort(reason: string): string {
       return 'P0 아래 진입'
     case 'PAIR_ENTRY_MA120_CROSS':
       return '120선 돌파 진입'
+    case 'PAIR_ENTRY_MA5_MA120_CROSS':
+      return 'MA5→MA120 돌파 진입'
     case 'STOP_HALF':
       return '0.5×P0 손절'
+    case 'STOP_P0_0991':
+      return 'P0×9.91% 손절'
+    case 'LAST_TRADE_CLOSE':
+      return '마지막 종가 청산'
     case 'SETTLE':
       return '만기결제'
     case 'TIME_EXIT':
@@ -243,17 +387,29 @@ function reasonDetail(reason: string): string {
   switch (reason) {
     case 'PAIR_ENTRY_BELOW_P0':
       return (
-        '매수 로직 — 진입 시점(09:11 이후) 가격이 기준가 P0보다 낮아, 그 시점부터 ' +
-        '분봉 거래량 10%씩 분할 매수(아래 분기). 0.5×P0 이하 가격에선 매수하지 않고, ' +
-        '11시 이후 신규매수 없음.'
+        '매수 로직 — 판단 분봉 종가가 기준가 P0보다 낮아 아래 분기로 결정. 종가 확인 후 ' +
+        '다음 거래 가능 분봉부터 시가+1틱으로 주문하고, 분봉 거래량의 최대 10%씩 나누어 매수. ' +
+        '0.5×P0 이하 체결은 제외하며, 11시 이후 신규매수 없음.'
       )
     case 'PAIR_ENTRY_MA120_CROSS':
       return (
-        '매수 로직 — 진입 시점 가격이 P0 이상이라, 갭보정 120분 이동평균선을 상향돌파하는 ' +
-        '순간 매수(위 분기). 0.5×P0 이하 매수 금지, 11시 이후 신규매수 없음.'
+        '매수 로직 — 판단 분봉 종가가 P0 이상이라 위 분기로 결정. 갭보정 120분 이동평균선 ' +
+        '상향돌파가 종가로 확인된 다음 거래 가능 분봉부터 시가+1틱으로 주문하고, 분봉 거래량의 ' +
+        '최대 10%씩 나누어 매수. 0.5×P0 이하 체결은 제외하며, 11시 이후 신규매수 없음.'
+      )
+    case 'PAIR_ENTRY_MA5_MA120_CROSS':
+      return (
+        '매수 로직 — 판단 분봉 종가가 P0 이상이라 이평 돌파 분기로 결정. 갭보정 MA5가 MA120을 ' +
+        '상향돌파(직전 MA5≤MA120, 현재 MA5>MA120)한 완성 분봉을 확인한 다음 거래 가능 분봉부터 ' +
+        '시가+1틱으로 주문하고, 분봉 거래량의 최대 10%씩 나누어 매수. ' +
+        '0.5×P0 이하 체결은 제외하며, 11시 이후 신규매수 없음.'
       )
     case 'STOP_HALF':
       return '손절: 저가가 P0의 절반(0.5×P0) 이하로 닿아 전량 손절'
+    case 'STOP_P0_0991':
+      return '손절: 실제 매수가가 P0 이상인 체결의 저가가 floor(P0×0.0991÷0.01)×0.01에 닿아 해당 체결 전량 청산'
+    case 'LAST_TRADE_CLOSE':
+      return '청산: 매수 다음 분봉부터 익절·적용 가능한 손절에 닿지 않아 마지막 실제 거래 분봉 종가로 청산'
     case 'SETTLE':
       return '만기결제: 익절·손절 없이 만기까지 보유 후 마지막 체결가로 청산'
     case 'TIME_EXIT':
@@ -285,6 +441,8 @@ function csvCell(value: string | number) {
 function buildTradesCsv(
   records: StrategyTradeRecordsResponse['records'],
   strategy: string,
+  p0Contexts: Map<string, P0ExportContext>,
+  source?: Pick<StrategyTradeRecordsResponse, 'dataRevision' | 'dataUpdatedAt'>,
 ): string {
   const header = [
     '날짜',
@@ -302,9 +460,37 @@ function buildTradesCsv(
     '사유',
     '자세히',
     '캠페인순손익',
+    '본종목P0',
+    '신호종목코드',
+    '신호P0',
+    '반토막신호시각',
+    '짝선정',
+    '본종목P0확정시각',
+    '본종목P0선택가격종류',
+    '본종목09시시가',
+    '본종목손절기준가',
+    '본종목P0선정자세히',
+    '진입시각',
+    '청산시각',
+    'MA120돌파확인시각',
+    'MA120돌파봉종가',
+    '돌파당시갭보정MA120',
+    '최초주문가능시각',
+    '차트마커',
+    '결과갱신시각',
+    '결과ID',
+    '체결연결ID',
+    '대응매수시각',
+    '대응매수가',
+    '대응매수원가(수수료포함)',
+    '실현손익(원)',
+    '실현수익률(%)',
   ]
+  const isMain = /^S1-v0\.[23456]$/.test(strategy)
+  if (isMain) header.push('체결모형', '목표배수', '매수활성화시각', '실제매수원본파일', '실제매수원본행', '실제매도원본파일', '실제매도원본행', '당일주문순서', '주문전예산', '주문후예산', '예산제한수량(수수료제외)', '거래량제한수량', '익절목표가격', 'MA계산전일', 'MA계산전일종목')
   const rows: string[] = [header.join(',')]
   for (const record of records) {
+    const p0Context = p0Contexts.get(p0ExportKey(record))
     for (const trade of record.trades) {
       rows.push(
         [
@@ -315,16 +501,59 @@ function buildTradesCsv(
           sideLabel(trade.side),
           trade.stage > 0 ? `${trade.stage}차` : '',
           minuteLabel(trade.minute),
-          trade.price.toFixed(2),
+          Number(trade.price.toFixed(4)),
           trade.quantity,
           Math.round(trade.principal),
           Math.round(trade.fee),
           Math.round(trade.cashFlow),
           reasonShort(trade.reason),
-          trade.side === 'BUY'
-            ? buyLogicDetail(strategy, record.callPut, trade.reason)
-            : reasonDetail(trade.reason),
+          tradeReasonDetail(strategy, record, trade),
           Math.round(record.pnl),
+          record.pairSignal?.ownP0 ?? '',
+          record.pairSignal?.code ?? '',
+          record.pairSignal?.p0 ?? '',
+          record.pairSignal ? minuteLabel(record.pairSignal.minute) : '',
+          record.pairSignal
+            ? record.pairSignal.pairRule === 'exact_p0' ? '동일 P0' : '가장 가까운 P0'
+            : '',
+          record.pairSignal ? minuteLabel(record.pairSignal.ownP0Minute) : '',
+          p0Context?.field ?? '',
+          p0Context?.dayOpen ?? '',
+          trade.stopPolicy ? trade.stopPrice ?? ''
+            : record.pairSignal ? Number((record.pairSignal.ownP0 * 0.5).toFixed(4)) : '',
+          p0Context?.detail ?? '',
+          trade.side === 'BUY' ? minuteLabel(trade.minute) : '',
+          trade.side !== 'BUY' ? minuteLabel(trade.minute) : '',
+          record.pairSignal?.ma120CrossMinute
+            ? minuteLabel(record.pairSignal.ma120CrossMinute)
+            : p0Context?.maCross ? minuteLabel(p0Context.maCross.minute)
+              : trade.reason === 'PAIR_ENTRY_BELOW_P0' ? '해당 없음(P0 아래 진입)' : '',
+          record.pairSignal?.ma120CrossClose ?? p0Context?.maCross?.close ?? '',
+          record.pairSignal?.ma120CrossValue ?? p0Context?.maCross?.value ?? '',
+          record.pairSignal?.orderReadyMinute ? minuteLabel(record.pairSignal.orderReadyMinute)
+            : p0Context?.maCross ? minuteLabel(p0Context.maCross.orderReadyMinute)
+              : record.pairSignal ? minuteLabel(nextMinute(record.pairSignal.minute)) : '',
+          trade.side === 'BUY' || trade.side === 'SELL' ? tradeMarkerLabel(trade) : '',
+          resultUpdatedLabel(source?.dataUpdatedAt),
+          source?.dataRevision ?? '',
+          trade.executionId ?? '',
+          trade.entryMinute != null ? minuteLabel(trade.entryMinute) : '',
+          trade.entryPrice ?? '',
+          trade.entryCashCost ?? '',
+          trade.realizedPnl ?? '',
+          trade.realizedReturnPct != null ? Number(trade.realizedReturnPct.toFixed(6)) : '',
+          ...(isMain ? [
+            trade.executionContext?.mode === 'range_adjusted' ? '원봉 시가 반영' : '',
+            trade.executionContext?.targetMultiple ?? '',
+            trade.executionContext?.activationMinute ? minuteLabel(trade.executionContext.activationMinute) : '',
+            trade.executionContext?.sourceBuyFile ?? '', trade.executionContext?.sourceBuyRow ?? '',
+            trade.executionContext?.sourceSellFile ?? '', trade.executionContext?.sourceSellRow ?? '',
+            trade.executionContext?.orderSequence ?? '', trade.executionContext?.budgetBefore ?? '',
+            trade.executionContext?.budgetAfter ?? '', trade.executionContext?.quantityByBudget ?? '',
+            trade.executionContext?.quantityByVolume ?? '', trade.executionContext?.targetPrice ?? '',
+            record.pairSignal?.ma120PriorDate ? dateLabel(record.pairSignal.ma120PriorDate) : '',
+            record.pairSignal?.ma120PriorCode ?? '',
+          ] : []),
         ]
           .map(csvCell)
           .join(','),
@@ -362,6 +591,7 @@ interface StrategyTradeInspectorProps {
   strategyVersion?: string
   onStrategyChange?: (strategy: string) => void
   allowedDates?: string[]
+  allowedStrategies?: string[]
   summaryOverride?: StrategyTradeRecordsResponse['summary']
 }
 
@@ -370,10 +600,11 @@ export function StrategyTradeInspector({
   strategyVersion,
   onStrategyChange,
   allowedDates,
+  allowedStrategies,
   summaryOverride,
 }: StrategyTradeInspectorProps) {
   const [strategy, setStrategy] = useState(
-    strategyVersion ?? 'S4-v0.2',
+    strategyVersion ?? 'S1-v0.2',
   )
   const [tradeFilter, setTradeFilter] = useState<'loss' | 'profit' | 'all'>(
     'loss',
@@ -385,9 +616,13 @@ export function StrategyTradeInspector({
     useState<StrategyTradeRecordsResponse | null>(null)
   const [selectedRecordId, setSelectedRecordId] = useState('')
   const [bars, setBars] = useState<OptionBar[]>([])
+  const [chartContract, setChartContract] = useState<OptionContract | null>(null)
   const [priorBars, setPriorBars] = useState<OptionBar[]>([])
+  const [priorBarsLoading, setPriorBarsLoading] = useState(false)
+  const [priorBarsError, setPriorBarsError] = useState('')
+  const [refreshKey, setRefreshKey] = useState(0)
   // 갭보정(전일 접합) 표시 토글 — 전일 데이터가 있을 때만 의미가 있다.
-  const [gapAdjust, setGapAdjust] = useState(false)
+  const [gapAdjust, setGapAdjust] = useState(true)
   const [marketContext, setMarketContext] =
     useState<MarketContextResponse | null>(null)
   const [marketContextLoading, setMarketContextLoading] = useState(false)
@@ -399,6 +634,14 @@ export function StrategyTradeInspector({
   const [selectedMarkerId, setSelectedMarkerId] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [csvDownloading, setCsvDownloading] = useState(false)
+  const [csvError, setCsvError] = useState('')
+  const [csvProgress, setCsvProgress] = useState({ done: 0, total: 0 })
+  const csvControllerRef = useRef<AbortController | null>(null)
+  useEffect(() => () => {
+    csvControllerRef.current?.abort()
+    csvControllerRef.current = null
+  }, [])
   const sectionRef = useRef<HTMLElement>(null)
   const chartRef = useRef<HTMLDivElement>(null)
   // 기본값은 MA120까지만 켠다(240·480은 분봉 당일만으로는 거의 안 그려져 토글로).
@@ -413,8 +656,8 @@ export function StrategyTradeInspector({
       return next
     })
   }
-  // S8(하프컷 리버스) 전용: 반대편(신호) 대표종목 차트를 동시에 띄워 방향 신호를 검증.
-  const isS8 = strategy.startsWith('S8')
+  // Use the exact recorded main-strategy signal.
+  const isHalfCutReverse = isHalfCutReverseStrategy(strategy)
   const [showOpposite, setShowOpposite] = useState(true)
   const [oppositeRep, setOppositeRep] = useState<{
     code: string
@@ -464,12 +707,13 @@ export function StrategyTradeInspector({
     // oxlint-disable-next-line react/set-state-in-effect
     setLoading(true)
     // oxlint-disable-next-line react/set-state-in-effect
-    setSelectedRecordId('')
     setError('')
     fetchStrategyTradeRecords(strategy, lossesOnly, controller.signal)
       .then((response) => {
         if (!active) return
-        setData(response)
+        setData((current) => current?.strategyVersion === response.strategyVersion &&
+          current.lossesOnly === response.lossesOnly && current.executionProfitAvailable === response.executionProfitAvailable && response.dataRevision &&
+          current.dataRevision === response.dataRevision ? current : response)
         setSelectedRecordId((current) =>
           response.records.some((record) => record.id === current)
             ? current
@@ -496,7 +740,13 @@ export function StrategyTradeInspector({
       active = false
       controller.abort()
     }
-  }, [strategy, lossesOnly])
+  }, [strategy, lossesOnly, refreshKey])
+
+  useEffect(() => {
+    const refresh = () => setRefreshKey((value) => value + 1)
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [])
 
   const allowedDateSet = useMemo(
     () => (allowedDates ? new Set(allowedDates) : null),
@@ -511,7 +761,7 @@ export function StrategyTradeInspector({
   }, [data])
   const visibleRecords = useMemo(
     () =>
-      (data?.records ?? []).filter(
+      (data?.strategyVersion === strategy ? data.records : []).filter(
         (record) =>
           (allowedDateSet === null || allowedDateSet.has(record.date)) &&
           (selectedYear === 'ALL' ||
@@ -519,12 +769,17 @@ export function StrategyTradeInspector({
           (tradeFilter === 'all' ||
             (tradeFilter === 'loss' ? record.pnl < 0 : record.pnl > 0)),
       ),
-    [allowedDateSet, data, selectedYear, tradeFilter],
+    [allowedDateSet, data, selectedYear, tradeFilter, strategy],
   )
   const displayedSummary = summaryOverride ?? data?.summary
 
-  const handleDownloadCsv = useCallback(() => {
-    if (visibleRecords.length === 0) return
+  const handleDownloadCsv = useCallback(async () => {
+    if (visibleRecords.length === 0 || csvControllerRef.current) return
+    const controller = new AbortController()
+    csvControllerRef.current = controller
+    setCsvDownloading(true)
+    setCsvError('')
+    setCsvProgress({ done: 0, total: 0 })
     const filterTag =
       tradeFilter === 'loss'
         ? '손실'
@@ -533,8 +788,43 @@ export function StrategyTradeInspector({
           : '전체'
     const yearTag = selectedYear === 'ALL' ? '전체기간' : `${selectedYear}년`
     const filename = `${strategy}_진입청산_${yearTag}_${filterTag}.csv`
-    triggerCsvDownload(filename, buildTradesCsv(visibleRecords, strategy))
-  }, [selectedYear, strategy, tradeFilter, visibleRecords])
+    try {
+      // A backtest may have been regenerated while this screen was open.
+      const latest = await fetchStrategyTradeRecords(strategy, lossesOnly, controller.signal)
+      const records = latest.records.filter((record) =>
+        (allowedDateSet === null || allowedDateSet.has(record.date)) &&
+        (selectedYear === 'ALL' || record.date.startsWith(selectedYear)) &&
+        (tradeFilter === 'all' || (tradeFilter === 'loss' ? record.pnl < 0 : record.pnl > 0)))
+      if (/^(?:S[89]-v0\.[234]|S1[01]-v0\.[2345])$/.test(strategy) && records.some((record) => record.trades.some(
+        (trade) => trade.side === 'SELL' && (trade.realizedPnl == null || !trade.executionId),
+      ))) throw new Error('거래별 실현손익을 받지 못했습니다. 백엔드 재시작 후 다시 내려받으세요.')
+      setData((current) => latest.dataRevision && current?.dataRevision === latest.dataRevision &&
+        current.strategyVersion === latest.strategyVersion && current.lossesOnly === latest.lossesOnly &&
+        current.executionProfitAvailable === latest.executionProfitAvailable ? current : latest)
+      if (records.length === 0) throw new Error('최신 결과에는 현재 조건에 맞는 거래가 없습니다.')
+      const contexts = await loadP0ExportContexts(records, controller.signal, (done, total) => {
+        if (!controller.signal.aborted) setCsvProgress({ done, total })
+      })
+      controller.signal.throwIfAborted()
+      const confirmed = await fetchStrategyTradeRecords(strategy, lossesOnly, controller.signal)
+      if (latest.dataRevision && confirmed.dataRevision !== latest.dataRevision) {
+        setData(confirmed)
+        throw new Error('다운로드 준비 중 백테스트 결과가 갱신됐습니다. 최신 차트를 확인한 뒤 다시 내려받으세요.')
+      }
+      const revisionTag = latest.dataRevision?.slice(0, 8) ?? new Date().toISOString().replace(/[:.]/g, '-')
+      triggerCsvDownload(filename.replace(/\.csv$/, `_${revisionTag}.csv`), buildTradesCsv(records, strategy, contexts, latest))
+    } catch (reason) {
+      if (!controller.signal.aborted) {
+        setCsvError(reason instanceof Error ? reason.message : 'P0 선정 근거를 조회하지 못했습니다.')
+      }
+      controller.abort()
+    } finally {
+      if (csvControllerRef.current === controller) {
+        csvControllerRef.current = null
+        setCsvDownloading(false)
+      }
+    }
+  }, [selectedYear, strategy, tradeFilter, visibleRecords, lossesOnly, allowedDateSet])
 
   useEffect(() => {
     if (!data) return
@@ -577,6 +867,7 @@ export function StrategyTradeInspector({
       // 선택이 없으면 이전 차트를 즉시 제거한다.
       // oxlint-disable-next-line react/set-state-in-effect
       setBars([])
+      setChartContract(null)
       // oxlint-disable-next-line react/set-state-in-effect
       setPriorBars([])
       return
@@ -587,8 +878,11 @@ export function StrategyTradeInspector({
     // 종목이 바뀌는 동안 이전 종목의 차트를 노출하지 않는다.
     // oxlint-disable-next-line react/set-state-in-effect
     setBars([])
+    setChartContract(null)
     // oxlint-disable-next-line react/set-state-in-effect
     setPriorBars([])
+    setPriorBarsLoading(true)
+    setPriorBarsError('')
     fetchBars(
       selectedRecord.date,
       selectedRecord.code,
@@ -598,37 +892,30 @@ export function StrategyTradeInspector({
     )
       .then((response) => {
         if (!active) return
+        if (/^S1-v0\.[23456]$/.test(strategy)) response.bars = mainSourceBars(response.bars)
         setBars(response.bars)
+        setChartContract(response.contract)
         setSelectedMarkerId('')
         // 전일(이전 거래일)이 있으면 갭보정해 붙인다(야간 제외 day series).
         const currentFirstOpen =
           response.bars.find(
             (bar) => !bar.synthetic && bar.sortKey >= DAY_OPEN_MINUTE,
           )?.open ?? 0
-        fetchOptionSeriesBars(
-          selectedRecord.date,
-          selectedRecord.code,
-          controller.signal,
-        )
-          .then((series) => {
+        loadAdjustedPrior(selectedRecord, selectedRecord.code, currentFirstOpen, controller.signal)
+          .then((adjusted) => {
             if (!active) return
-            setPriorBars(
-              gapAdjustedPriorDay(
-                series.bars,
-                selectedRecord.date,
-                currentFirstOpen,
-              ),
-            )
+            setPriorBars(adjusted)
           })
           .catch((reason: unknown) => {
-            // 전일 series 조회 실패 시에는 당일 차트만 보여준다(치명적 아님).
             if (
               active &&
               !(reason instanceof DOMException && reason.name === 'AbortError')
             ) {
               setPriorBars([])
+              setPriorBarsError('전일 분봉을 불러오지 못해 갭보정 MA120을 대조할 수 없습니다. 거래 갱신 후 다시 확인해 주세요.')
             }
           })
+          .finally(() => { if (active) setPriorBarsLoading(false) })
       })
       .catch((reason: unknown) => {
         if (
@@ -641,21 +928,21 @@ export function StrategyTradeInspector({
               : '전략 차트 조회 실패',
           )
           setBars([])
+          setChartContract(null)
           setPriorBars([])
+          setPriorBarsLoading(false)
         }
       })
     return () => {
       active = false
       controller.abort()
     }
-  }, [selectedRecord])
+  }, [selectedRecord, strategy])
 
-  // S8 전용: 선택한 종목의 '반대편' 쪽에서 엔진이 쓰는 신호 대표종목(ATM=P0 최대)을
-  // 찾아 그 분봉 차트를 동시에 띄운다. 엔진 규칙(p0_of/signal_rep/half_index) 그대로:
-  //   후보 = 반대편 중 장중 가격범위가 밴드(0.40~1.20)와 겹치는 종목 → 각 분봉으로
-  //   정확한 P0(09:00~09:10 O/C/H/L 밴드 첫 값) 산출 → P0 최대가 신호 대표.
+  // Use the exact recorded main-strategy signal.
+  // Opposite charts keep the saved pair.
   useEffect(() => {
-    if (!selectedRecord || !isS8 || !showOpposite) {
+    if (!selectedRecord || !isHalfCutReverse || !showOpposite) {
       // oxlint-disable-next-line react/set-state-in-effect
       setOppositeRep(null)
       setOppositeLoading(false)
@@ -673,38 +960,50 @@ export function StrategyTradeInspector({
     ;(async () => {
       try {
         const resp = await fetchContracts(date, 'day', controller.signal)
-        // P0는 '첫 봉 시가'가 아니라 09:00~09:10 중 O/C/H/L이 밴드(0.40~1.20)에
-        // 처음 닿는 값이다. 급락 종목은 08:45 시가가 밴드 밖이어도 09시대에 밴드로
-        // 내려오며 ATM 대표가 될 수 있으므로, firstOpen이 아닌 '장중 가격범위가
-        // 밴드와 겹치는지'로 후보를 추린다(진짜 대표를 빠뜨리지 않는 안전 조건).
-        const cands = resp.contracts
-          .filter(
-            (c) =>
-              c.callPut === oppCp &&
-              c.totalVolume > 0 &&
-              c.minLow <= P0_BAND_HIGH &&
-              c.maxHigh >= P0_BAND_LOW,
-          )
-          .sort((a, b) => b.maxHigh - a.maxHigh)
-          .slice(0, 24)
-        if (cands.length === 0) throw new Error('반대편 후보 종목이 없습니다')
-        const loaded = await Promise.all(
-          cands.map((c) =>
-            fetchBars(date, c.code, 'day', controller.signal, true)
-              .then((r) => ({ contract: c, bars: r.bars, p0: computeP0(r.bars) }))
-              .catch(() => null),
-          ),
+        const boughtContract = resp.contracts.find(
+          (contract) => contract.code === selectedRecord.code,
         )
+        if (!boughtContract) {
+          throw new Error('매수 종목의 만기·주차 정보를 확인할 수 없습니다')
+        }
         let best: {
-          contract: (typeof cands)[number]
+          contract: typeof boughtContract
           bars: OptionBar[]
           p0: number
         } | null = null
-        for (const item of loaded) {
-          if (!item || item.p0 == null) continue
-          if (!best || item.p0 > best.p0) {
-            best = { contract: item.contract, bars: item.bars, p0: item.p0 }
+        const savedSignal = selectedRecord.pairSignal
+        if (usesFixedP0Pair(strategy)) {
+          // Use the exact recorded main-strategy signal.
+          if (!savedSignal) {
+            throw new Error('이 거래에 저장된 반대 짝 정보가 없습니다. 최신 main 결과와 백엔드를 갱신해 주세요.')
           }
+          const signalContract = resp.contracts.find(
+            (contract) => contract.code === savedSignal.code,
+          )
+          if (
+            !signalContract || signalContract.callPut !== oppCp ||
+            signalContract.callPut !== savedSignal.callPut ||
+            signalContract.series !== boughtContract.series ||
+            signalContract.productKind !== boughtContract.productKind ||
+            signalContract.series !== savedSignal.series ||
+            signalContract.productKind !== savedSignal.productKind
+          ) {
+            throw new Error('저장된 신호 종목의 만기·주차·콜풋이 매수 종목과 맞지 않습니다')
+          }
+          const response = await fetchBars(date, savedSignal.code, 'day', controller.signal, true)
+          if (/^S1-v0\.[23456]$/.test(strategy)) response.bars = mainSourceBars(response.bars)
+          const actualP0 = computeP0(response.bars)
+          const signalBar = response.bars.find(
+            (bar) => !bar.synthetic && bar.sortKey === savedSignal.minute,
+          )
+          if (
+            actualP0 == null || Math.abs(actualP0 - savedSignal.p0) > 1e-9 ||
+            computeHalfMinute(response.bars, actualP0) !== savedSignal.minute ||
+            !signalBar || Math.abs(signalBar.close - savedSignal.close) > 1e-9
+          ) {
+            throw new Error('저장된 반토막 신호와 원본 분봉이 일치하지 않습니다')
+          }
+          best = { contract: signalContract, bars: response.bars, p0: actualP0 }
         }
         if (!best) throw new Error('반대편 P0를 산출할 수 없습니다')
         // 갭보정용 전일(바로 전 거래일) 분봉도 함께 받아둔다(토글 시 사용).
@@ -714,12 +1013,7 @@ export function StrategyTradeInspector({
             best.bars.find(
               (bar) => !bar.synthetic && bar.sortKey >= DAY_OPEN_MINUTE,
             )?.open ?? 0
-          const series = await fetchOptionSeriesBars(
-            date,
-            best.contract.code,
-            controller.signal,
-          )
-          priorBars = gapAdjustedPriorDay(series.bars, date, firstOpen)
+          priorBars = await loadAdjustedPrior(selectedRecord, best.contract.code, firstOpen, controller.signal, true)
         } catch {
           priorBars = []
         }
@@ -751,18 +1045,19 @@ export function StrategyTradeInspector({
       active = false
       controller.abort()
     }
-  }, [selectedRecord, isS8, showOpposite])
+  }, [selectedRecord, isHalfCutReverse, showOpposite, strategy])
 
   // 반대편 차트 표시용 bars(09:00~, 갭보정 토글 반영) + P0·반토막 가격선/마커
   const oppositeChartBars = useMemo(() => {
     if (!oppositeRep) return []
-    const current = oppositeRep.bars.filter(
-      (bar) => bar.sortKey >= DAY_OPEN_MINUTE,
-    )
+    const current = daySessionGrid(oppositeRep.bars, !/^S1-v0\.[23456]$/.test(strategy))
     return gapAdjust && oppositeRep.priorBars.length > 0
       ? [...oppositeRep.priorBars, ...current]
       : current
-  }, [gapAdjust, oppositeRep])
+  }, [gapAdjust, oppositeRep, strategy])
+  const oppositeMaBars = useMemo(() => usesFixedP0Pair(strategy) && oppositeRep
+    ? [...oppositeRep.priorBars, ...daySessionGrid(oppositeRep.bars, !/^S1-v0\.[23456]$/.test(strategy))]
+    : undefined, [strategy, oppositeRep])
   const oppositePriceLines = useMemo<OptionChartPriceLine[]>(() => {
     if (!oppositeRep) return []
     return [
@@ -774,7 +1069,7 @@ export function StrategyTradeInspector({
       {
         price: 0.5 * oppositeRep.p0,
         color: '#dc2626',
-        title: `0.5×P0 ${(0.5 * oppositeRep.p0).toFixed(2)}`,
+        title: `0.5×P0 ${(0.5 * oppositeRep.p0).toFixed(3)}`,
       },
     ]
   }, [oppositeRep])
@@ -783,10 +1078,13 @@ export function StrategyTradeInspector({
     const half = oppositeRep.halfMinute
     // 정확히 그 분봉이 있으면 거기에, 없으면(합성봉 등) 그 분 이후 가장 가까운
     // 실제봉에 붙여 '반토막' 마커가 항상 보이게 한다.
-    const exact = oppositeChartBars.find((item) => item.sortKey === half)
+    const currentBars = oppositeRep.bars.filter(
+      (item) => !item.synthetic && item.sortKey >= DAY_OPEN_MINUTE,
+    )
+    const exact = currentBars.find((item) => item.sortKey === half)
     const bar =
       exact ??
-      oppositeChartBars
+      currentBars
         .filter((item) => item.sortKey >= half)
         .sort((a, b) => a.sortKey - b.sortKey)[0]
     if (!bar) return []
@@ -798,45 +1096,40 @@ export function StrategyTradeInspector({
         text: `반토막 ${minuteLabel(half)}`,
       },
     ]
-  }, [oppositeChartBars, oppositeRep])
+  }, [oppositeRep])
 
-  const markerDetails = useMemo(() => {
-    if (!selectedRecord) return []
-    return selectedRecord.trades.flatMap((trade, index) => {
-      if (trade.side !== 'BUY' && trade.side !== 'SELL') return []
-      const bar = bars.find((item) => item.sortKey === trade.minute)
-      if (!bar) return []
-      const id = `${selectedRecord.id}:${index}`
-      return [
-        {
-          id,
-          trade,
-          marker: {
-            id,
-            time: bar.time,
-            side: trade.side,
-            text: `${trade.side === 'BUY' ? 'B' : 'S'}${
-              trade.stage > 0 ? trade.stage : ''
-            } ${trade.quantity}@${trade.price.toFixed(2)}`,
-          } satisfies OptionChartMarker,
-        },
-      ]
-    })
-  }, [bars, selectedRecord])
+  const markerDetails = useMemo(() => selectedRecord
+    ? buildTradeMarkerDetails(selectedRecord, bars) : [], [bars, selectedRecord])
 
+  const fillMarkers = useMemo(() => markerDetails.map((item) => item.marker), [markerDetails])
   const markers = useMemo(
-    () => markerDetails.map((item) => item.marker),
-    [markerDetails],
+    () => {
+      const cross = selectedRecord ? buildMA120SignalMarker(selectedRecord, bars) : null
+      return [...markerDetails.map((item) => item.marker), ...(cross ? [cross] : [])]
+        .sort((left, right) => left.time - right.time)
+    },
+    [markerDetails, selectedRecord, bars],
   )
+  const tradeTimeRange = useMemo<ChartTimeRange | null>(() => {
+    if (!selectedRecord) return null
+    const from = Date.parse(`${dateLabel(selectedRecord.date)}T09:00:00+09:00`) / 1000
+    const end = selectedRecord.lastMinute
+    const last = Math.floor(end / 100) * 60 + end % 100
+    const to = from + (Math.min(15 * 60 + 19, Math.max(last + 15, 10 * 60)) - 9 * 60) * 60
+    return { from: from as ChartTimeRange['from'], to: to as ChartTimeRange['to'] }
+  }, [selectedRecord])
   // 차트 표시용: 당일(09:00~)만 보이는 게 기본. 갭보정 토글을 켜고 전일 데이터가
   // 있으면 전일(갭보정)을 앞에 이어붙인다. 마커·P0 등은 당일 bars로 계산하므로
   // 전일을 붙여도 체결가·판단가는 그대로다. 09:00 이전(장전)·야간은 화면에서 제외.
   const chartBars = useMemo(() => {
-    const current = bars.filter((bar) => bar.sortKey >= DAY_OPEN_MINUTE)
+    const current = daySessionGrid(bars, !/^S1-v0\.[23456]$/.test(strategy))
     return gapAdjust && priorBars.length > 0
       ? [...priorBars, ...current]
       : current
-  }, [bars, priorBars, gapAdjust])
+  }, [bars, priorBars, gapAdjust, strategy])
+  const strategyMaBars = useMemo(() => usesFixedP0Pair(strategy)
+    ? [...priorBars, ...daySessionGrid(bars, !/^S1-v0\.[23456]$/.test(strategy))]
+    : undefined, [strategy, priorBars, bars])
   const decisionBar = useMemo(
     () => bars.find((bar) => bar.sortKey === 910) ?? null,
     [bars],
@@ -847,6 +1140,34 @@ export function StrategyTradeInspector({
       null,
     [selectedRecord],
   )
+  const currentP0 = selectedRecord?.pairSignal?.ownP0 ?? computeP0(bars)
+  const currentMaCross = useMemo(() => {
+    if (!usesFixedP0Pair(strategy) || !firstBuy ||
+        !['PAIR_ENTRY_MA120_CROSS', 'PAIR_ENTRY_MA5_MA120_CROSS'].includes(firstBuy.reason) || !selectedRecord?.pairSignal) return null
+    const saved = selectedRecord.pairSignal
+    const ma5Cross = firstBuy.reason === 'PAIR_ENTRY_MA5_MA120_CROSS'
+    return saved.ma120CrossMinute != null && saved.ma120CrossClose != null && saved.ma120CrossValue != null &&
+        (!ma5Cross || saved.ma120CrossMa5 != null)
+      ? { minute: saved.ma120CrossMinute, close: saved.ma120CrossClose, value: saved.ma120CrossValue, ma5: ma5Cross ? saved.ma120CrossMa5 : null }
+      : ma5Cross ? findMA5MA120Cross(bars, priorBars, saved.minute) : findMA120Cross(bars, priorBars, saved.minute, firstBuy?.stopPolicy ? 1e-9 : 0)
+  }, [strategy, firstBuy, selectedRecord, bars, priorBars])
+  const chartAuditError = useMemo(() => {
+    if (!selectedRecord || bars.length === 0 || priorBarsLoading || priorBarsError) return ''
+    const fills = selectedRecord.trades.filter((trade) => trade.side === 'BUY' || trade.side === 'SELL')
+    if (markerDetails.length !== fills.length) return '체결 시각과 일치하는 실제 분봉이 없어 일부 마커를 표시하지 못했습니다.'
+    if (!usesFixedP0Pair(strategy) || !firstBuy || !selectedRecord.pairSignal ||
+        !['PAIR_ENTRY_MA120_CROSS', 'PAIR_ENTRY_MA5_MA120_CROSS'].includes(firstBuy.reason)) return ''
+    const actual = /^S1-v0\.[23456]$/.test(strategy) ? verifiedMainCross(selectedRecord, bars, priorBars)
+      : firstBuy.reason === 'PAIR_ENTRY_MA5_MA120_CROSS'
+      ? findMA5MA120Cross(bars, priorBars, selectedRecord.pairSignal.minute)
+      : findMA120Cross(bars, priorBars, selectedRecord.pairSignal.minute, firstBuy?.stopPolicy ? 1e-9 : 0)
+    if (!actual || !currentMaCross || actual.minute !== currentMaCross.minute ||
+        Math.abs(actual.close - currentMaCross.close) > 1e-9 ||
+        Math.abs(actual.value - currentMaCross.value) > 1e-9) {
+      return '저장된 돌파 기록과 차트의 갭보정 MA120이 일치하지 않습니다. 거래 갱신 후 확인해 주세요.'
+    }
+    return ''
+  }, [selectedRecord, bars, priorBarsLoading, priorBarsError, markerDetails, strategy, firstBuy, priorBars, currentMaCross])
 
   useEffect(() => {
     if (!selectedRecord) {
@@ -921,6 +1242,17 @@ export function StrategyTradeInspector({
         } satisfies OptionChartPriceLine,
       ]
     })
+    if (selectedRecord?.pairSignal) {
+      const p0 = selectedRecord.pairSignal.ownP0
+      const conditionalStops = selectedRecord.trades.filter((trade) => trade.side === 'BUY' && trade.stopPolicy)
+      result.unshift(
+        { price: p0, color: '#334155', title: `매수 종목 P0 ${p0.toFixed(2)}` },
+        { price: p0 * 0.5, color: '#dc2626', title: `${conditionalStops.length ? '매수제외선 ' : ''}0.5×P0 ${(p0 * 0.5).toFixed(3)}` },
+      )
+      for (const price of new Set(conditionalStops.flatMap((trade) => trade.stopPrice != null ? [trade.stopPrice] : []))) {
+        result.push({ price, color: '#b91c1c', title: `가격 손절선 ${priceLabel(price)} · P0×9.91%` })
+      }
+    }
     if (
       selectedRecord?.strategyContext &&
       decisionBar &&
@@ -1028,8 +1360,8 @@ export function StrategyTradeInspector({
         <div>
           <h3>손실 날짜별 실제 매수·매도 차트</h3>
           <p>
-            S1~S5 모든 버전에서 손실 날짜나 계좌곡선의 파란 손실 막대를
-            클릭하면 BUY·SELL 체결 위치가 표시됩니다.
+            거래를 선택하면 실제 매수·매도 분봉을 표시합니다. 주황 원은 120분선 돌파 확인,
+            B1 120은 돌파 확인 이후 실제 매수이며, B1 P0는 P0 아래 분기 매수입니다.
           </p>
         </div>
         <div className="strategy-trade-controls">
@@ -1037,16 +1369,17 @@ export function StrategyTradeInspector({
             <span>전략</span>
             <select
               value={strategy}
+              disabled={csvDownloading}
               onChange={(event) =>
                 handleStrategyChange(event.target.value)
               }
             >
               {(data?.strategies ?? [
                 {
-                  version: 'S4-v0.2',
-                  label: 'S4-v0.2 LSMA 추세 정렬',
+                  version: 'S1-v0.2',
+                  label: 'S1-v0.2 main',
                 },
-              ]).map((item) => (
+              ]).filter((item) => !allowedStrategies || allowedStrategies.includes(item.version)).map((item) => (
                 <option value={item.version} key={item.version}>
                   {item.label}
                 </option>
@@ -1057,6 +1390,7 @@ export function StrategyTradeInspector({
             <span>기간</span>
             <select
               value={selectedYear}
+              disabled={csvDownloading}
               onChange={(event) => setSelectedYear(event.target.value)}
             >
               <option value="ALL">전체기간</option>
@@ -1071,6 +1405,7 @@ export function StrategyTradeInspector({
             <span>거래</span>
             <select
               value={tradeFilter}
+              disabled={csvDownloading}
               onChange={(event) =>
                 setTradeFilter(
                   event.target.value as 'loss' | 'profit' | 'all',
@@ -1082,17 +1417,37 @@ export function StrategyTradeInspector({
               <option value="all">전체 거래</option>
             </select>
           </label>
+          <button type="button" className="trade-csv-download"
+            onClick={() => setRefreshKey((value) => value + 1)} disabled={loading || csvDownloading}>
+            거래 갱신
+          </button>
           <button
             type="button"
             className="trade-csv-download"
             onClick={handleDownloadCsv}
-            disabled={loading || visibleRecords.length === 0}
-            title="현재 화면에 보이는 거래의 진입·청산 시점을 엑셀(CSV)로 내려받습니다"
+            disabled={loading || csvDownloading || visibleRecords.length === 0}
+            title="현재 화면에 보이는 거래의 진입·청산 시점과 P0 선정 근거를 엑셀(CSV)로 내려받습니다"
           >
-            진입·청산 CSV 내려받기
+            {csvDownloading
+              ? `최신 거래·이평 확인 중 ${csvProgress.done}/${csvProgress.total}`
+              : '진입·청산 CSV 내려받기'}
           </button>
+          {csvError && <span role="alert">CSV 다운로드 실패: {csvError}</span>}
         </div>
       </div>
+
+      {data?.dataRevision && (
+        <p className="strategy-trade-data-version">
+          거래 결과 {resultUpdatedLabel(data.dataUpdatedAt)}
+          {' · '}결과 ID {data.dataRevision} · CSV에도 같은 결과 ID가 기록됩니다.
+        </p>
+      )}
+      {data?.executionProfitAvailable && (
+        <p className="strategy-trade-data-version">
+          CSV의 실현손익은 청산 행에만 기록하며 매수·매도 수수료를 모두 포함합니다.
+          실현손익 열을 합산하세요. 캠페인순손익은 같은 종목의 합계가 각 행에 반복됩니다.
+        </p>
+      )}
 
       {data && displayedSummary && (
         <div className="strategy-trade-summary">
@@ -1131,7 +1486,7 @@ export function StrategyTradeInspector({
         <div className="strategy-version-shortcuts">
           <span>전략별 누적 순손익</span>
           <div>
-            {data.strategies.map((item) => (
+            {data.strategies.filter((item) => !allowedStrategies || allowedStrategies.includes(item.version)).map((item) => (
               <button
                 type="button"
                 key={item.version}
@@ -1210,7 +1565,7 @@ export function StrategyTradeInspector({
               <div className="strategy-trade-chart-title">
                 <div>
                   <strong>
-                    {dateLabel(selectedRecord.date)} {selectedRecord.callPut}
+                    {strategy} · {dateLabel(selectedRecord.date)} {selectedRecord.callPut}
                   </strong>
                   <span>{selectedRecord.code}</span>
                 </div>
@@ -1219,6 +1574,59 @@ export function StrategyTradeInspector({
                   <strong>{money(selectedRecord.pnl, true)}</strong>
                 </div>
               </div>
+              <div className="opposite-chart-meta">
+                <span>현재 매매 옵션 · {selectedRecord.callPut}</span>
+                <span>{selectedRecord.code}</span>
+                {chartContract?.code === selectedRecord.code && (
+                  <>
+                    <span>행사가 {chartContract.strike}</span>
+                    <span>주차 {chartContract.series}</span>
+                  </>
+                )}
+                {currentP0 != null && (
+                  <>
+                    <span>P0 {priceLabel(currentP0)}</span>
+                    {selectedRecord.pairSignal && (
+                      <span>P0 확정 {minuteLabel(selectedRecord.pairSignal.ownP0Minute)}</span>
+                    )}
+                    <span>{firstBuy?.stopPolicy ? '매수 제외선 ' : ''}0.5×P0 {priceLabel(currentP0 * 0.5)}</span>
+                  </>
+                )}
+              </div>
+              {isHalfCutReverse && firstBuy && (
+                <div className="strategy-chart-branch">
+                  <strong>이 거래의 진입 사유: {reasonShort(firstBuy.reason)}</strong>
+                  {firstBuy.stopPolicy && <span>첫 체결: {stopPolicyLabel(firstBuy)}</span>}
+                  {selectedRecord.pairSignal && (
+                    <span>
+                      {minuteLabel(selectedRecord.pairSignal.minute)} 반대편 신호 확인 ·{' '}
+                      매수 대상 당시 종가 {priceLabel(selectedRecord.pairSignal.decisionClose)}{' '}
+                      {selectedRecord.pairSignal.decisionClose < selectedRecord.pairSignal.ownP0 ? '<' : '≥'}{' '}
+                      자신의 P0 {priceLabel(selectedRecord.pairSignal.ownP0)}
+                    </span>
+                  )}
+                  <span>
+                    {minuteLabel(firstBuy.minute)} 매수 · 체결가 {priceLabel(firstBuy.price)}
+                    {firstBuy.reason === 'PAIR_ENTRY_MA5_MA120_CROSS'
+                      ? ' · 갭보정 MA5가 MA120을 상향돌파한 완성 봉 확인 후 주문'
+                      : firstBuy.reason === 'PAIR_ENTRY_MA120_CROSS'
+                      ? ' · 가격의 갭보정 120분선 상향돌파 확인 후 주문'
+                      : firstBuy.reason === 'PAIR_ENTRY_BELOW_P0'
+                        ? ' · P0 아래 분기: 120분선 돌파를 기다리지 않음'
+                        : ''}
+                  </span>
+                  {currentMaCross && (
+                    <span>
+                      {firstBuy.reason === 'PAIR_ENTRY_MA5_MA120_CROSS' ? '갭보정 MA5→MA120' : '가격→갭보정 MA120'} 돌파 확인 {minuteLabel(currentMaCross.minute)}
+                      {currentMaCross.ma5 != null && <> · MA5 {priceLabel(currentMaCross.ma5)}</>}
+                      {' · '}당시 MA120 {priceLabel(currentMaCross.value)}
+                      {' · '}확인봉 종가(참고) {priceLabel(currentMaCross.close)}
+                    </span>
+                  )}
+                  <span>주황 원: 돌파 확인 · B1 120: 돌파 분기 매수 · B1 P0: P0 아래 분기 매수 · S2: 매도</span>
+                  <button type="button" onClick={() => setSyncRange(tradeTimeRange)}>매매 구간 보기</button>
+                </div>
+              )}
               <div className="multiple-ma-legend">
                 <span>이동평균(분)</span>
                 {MA_PERIODS.map((period) => (
@@ -1244,13 +1652,17 @@ export function StrategyTradeInspector({
                       setGapAdjust(event.target.checked)
                     }
                   />
-                  <span>갭보정(전일 접합, 야간 제외)</span>
+                  <span>갭보정(전일 접합, 야간 제외){usesFixedP0Pair(strategy) ? ' · 매매판정 이평은 항상 갭보정 기준' : ''}</span>
                 </label>
               )}
+              {priorBarsLoading && <div className="market-context-loading">전일 분봉으로 갭보정 MA120을 확인하고 있습니다.</div>}
+              {(priorBarsError || chartAuditError) && <div className="analysis-error" role="alert">{priorBarsError || chartAuditError}</div>}
               <OptionChart
                 key={`option:${selectedRecord.id}`}
                 bars={chartBars}
+                maBars={strategyMaBars}
                 enabledMas={enabledMas}
+                maLabelsPosition="top"
                 markers={markers}
                 priceLines={chartPriceLines}
                 onMarkerClick={handleMarkerClick}
@@ -1259,8 +1671,9 @@ export function StrategyTradeInspector({
                 syncCrosshairTime={syncCrosshairTime}
                 onSyncCrosshairTimeChange={setSyncCrosshairTime}
                 showViewportControls
+                initialRange={isHalfCutReverse ? tradeTimeRange : undefined}
               />
-              {isS8 && (
+              {isHalfCutReverse && (
                 <div className="opposite-chart-block">
                   <div className="opposite-chart-header">
                     <strong>
@@ -1284,7 +1697,7 @@ export function StrategyTradeInspector({
                     <>
                       {oppositeLoading && (
                         <div className="market-context-loading">
-                          반대편 신호 대표종목을 찾는 중입니다.
+                          거래에 사용한 반대편 신호 종목을 확인하는 중입니다.
                         </div>
                       )}
                       {oppositeError && (
@@ -1300,6 +1713,14 @@ export function StrategyTradeInspector({
                               <span>행사가 {oppositeRep.strike}</span>
                             )}
                             <span>P0 {oppositeRep.p0.toFixed(2)}</span>
+                            {selectedRecord.pairSignal && (
+                              <span>
+                                같은 만기·주차 {selectedRecord.pairSignal.series} · 매수 종목 P0{' '}
+                                {selectedRecord.pairSignal.ownP0.toFixed(2)} →{' '}
+                                {selectedRecord.pairSignal.pairRule === 'exact_p0'
+                                  ? '동일 P0 짝' : '가장 가까운 P0 짝'}
+                              </span>
+                            )}
                             <span>
                               반토막{' '}
                               {oppositeRep.halfMinute != null
@@ -1310,7 +1731,9 @@ export function StrategyTradeInspector({
                           <OptionChart
                             key={`opposite:${oppositeRep.code}:${selectedRecord.id}`}
                             bars={oppositeChartBars}
+                            maBars={oppositeMaBars}
                             enabledMas={enabledMas}
+                            maLabelsPosition="top"
                             markers={oppositeMarkers}
                             priceLines={oppositePriceLines}
                             syncRange={syncRange}
@@ -1318,6 +1741,7 @@ export function StrategyTradeInspector({
                             syncCrosshairTime={syncCrosshairTime}
                             onSyncCrosshairTimeChange={setSyncCrosshairTime}
                             showViewportControls
+                            initialRange={tradeTimeRange}
                           />
                         </>
                       )}
@@ -1339,7 +1763,7 @@ export function StrategyTradeInspector({
                 <MarketContextChart
                   key={`market:${selectedRecord.id}`}
                   data={marketContext}
-                  tradeMarkers={markers}
+                  tradeMarkers={fillMarkers}
                   syncRange={syncRange}
                   syncCrosshairTime={syncCrosshairTime}
                   onSyncCrosshairTimeChange={setSyncCrosshairTime}
@@ -1418,7 +1842,8 @@ export function StrategyTradeInspector({
                     >
                       <span>{minuteLabel(trade.minute)}</span>
                       <strong>{tradeLabel(trade)}</strong>
-                      <small>{reasonLabel(trade.reason)}</small>
+                      <small>{reasonShort(trade.reason)}</small>
+                      {trade.realizedPnl != null && <small>실현손익 {money(trade.realizedPnl, true)}</small>}
                     </button>
                   )
                 })}
@@ -1426,11 +1851,17 @@ export function StrategyTradeInspector({
               {selectedTrade && (
                 <div className="selected-trade-detail">
                   <strong>{tradeLabel(selectedTrade)}</strong>
+                  {selectedTrade.stopPolicy && <span>{stopPolicyLabel(selectedTrade)}</span>}
                   <span>
                     {minuteLabel(selectedTrade.minute)} ·{' '}
-                    {reasonLabel(selectedTrade.reason)} · 수수료{' '}
+                    {reasonShort(selectedTrade.reason)} · 수수료{' '}
                     {money(selectedTrade.fee)}
                   </span>
+                  {selectedTrade.realizedPnl != null && (
+                    <span>실현손익 {money(selectedTrade.realizedPnl, true)} · 매수·매도 수수료 포함
+                      {selectedTrade.entryMinute != null && ` · 대응 매수 ${minuteLabel(selectedTrade.entryMinute)}`}
+                    </span>
+                  )}
                 </div>
               )}
             </>

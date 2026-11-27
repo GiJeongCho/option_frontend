@@ -1,48 +1,98 @@
 import type {
-  BacktestExitMode,
-  BacktestLiquidityMode,
-  BacktestOptionsResponse,
-  BacktestResultResponse,
   BarsResponse,
   ContractsResponse,
-  DatesResponse,
   MarketContextResponse,
   MultipleChartsContractsResponse,
   MultipleChartsSummaryResponse,
   OptionSeriesBarsResponse,
-  PairStrategyResponse,
   Session,
-  StrategyAnalysisResponse,
   StrategyComparisonResponse,
-  StrategyFiveAnalysisResponse,
-  StrategyFiveV03AnalysisResponse,
-  StrategyFiveV04AnalysisResponse,
-  StrategyFiveV05AnalysisResponse,
-  StrategyFiveV06AnalysisResponse,
-  StrategyFourAnalysisResponse,
   StrategyLogicResponse,
-  StrategyPerformanceMetricsResponse,
   StrategySeedBacktestResponse,
-  StrategyThreeAnalysisResponse,
-  StrategyThreeV02AnalysisResponse,
-  StrategyThreeV03AnalysisResponse,
-  StrategyThreeV04AnalysisResponse,
   StrategyTradeRecordsResponse,
-  StrategyTwoAnalysisResponse,
   StrategyVersionCatalogResponse,
   StrategyVersionDetailResponse,
-  VolatilityResponse,
 } from './types'
+
 import { bundledStrategyLogicDocument } from './strategyLogicDocuments'
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
+
+export interface PaperStatus {
+  mode: 'paper'; status: string; reason: string; strategy: string; targetMultiple: number
+  authenticated: boolean; websocket: string; lastTickAt: string | null
+  progress: { current: number; total: number }; autoStart: boolean
+  accountConfigured: boolean; htsConfigured: boolean
+  tradingDate?: string; actualExpiry?: string | null
+  dataReady?: boolean
+  recovery?: { phase: string; previousDate: string | null; missing: number; lastCompletedAt: string | null }
+  entryDiagnostics?: PaperEntryReport
+  marketData?: {
+    priceSource: string; historySource: string; rest: PaperRestStats | null
+    websocket?: PaperStreamStats; minuteCheck?: PaperMinuteCheck; prefetch?: PaperPrefetch
+  }
+  statistics: { orders: number; filledQuantity: number; openQuantity: number; realizedPnl: number }
+  events: { time: string; code: string; message: string }[]
+}
+export interface PaperRestStats {
+  scope: string; requestsLast60s: number; totalRequests: number; minimumIntervalSeconds: number
+  rateLimitResponses: number; lastRateLimitAt: string | null; lastError: { code: string; httpStatus: number; at: string } | null
+  waiting?: number; approvalRequests?: number
+}
+export interface PaperStreamStats {
+  reconnects: number; idleReconnects?: number; lastDisconnectAt: string | null; lastConnectedAt: string | null
+  subscribed: number; connections: number; verifying: number
+}
+export interface PaperMinuteCheck {
+  method: string; repairPending: number; auditIntervalSeconds: number; checked: number; mismatches: number
+  lastCheckedAt: string | null; lastMismatch: { code: string; count: number; minutes: number[]; at: string } | null
+}
+export interface PaperPrefetch {
+  phase: string; previousDate: string | null; processed: number; total: number
+  ready: number; empty: number; incomplete: number; errors: number
+}
+export interface PaperTradeRecord {
+  id: number | string; date: string; code: string; optionType: string | null; side: 'BUY' | 'SELL'; quantity: number
+  price: number; gross: number; fee: number; cashflow: number; realizedPnl: number | null; confirmedAt: string | null
+  source: string; strategy: string; reason: string
+}
+export interface PaperTradeReport {
+  date: string; availableDates: string[]; records: PaperTradeRecord[]; readError?: string; timeBasis: string
+  summary: { buyQuantity: number; sellQuantity: number; buyAmount: number; sellAmount: number; fees: number; realizedPnl: number }
+}
+export function fetchPaperTrades(date: string, signal?: AbortSignal) {
+  return request<PaperTradeReport>(`/api/paper/trades?date=${encodeURIComponent(date)}`, signal, 'no-store')
+}
+
+export interface PaperEntryReason { reason: string; title: string; detail: string; category: string; facts: Record<string, unknown> }
+export interface PaperEntryRecord extends PaperEntryReason {
+  day: string; strategy: string; code: string; first_seen: string; last_seen: string; observations: number
+}
+export interface PaperEntryReport {
+  date: string; availableDates: string[]; records: PaperEntryRecord[]; recordingAvailable: boolean; readError?: string
+  currentReasons: PaperEntryReason[]
+  summary: { orderRequests: number; filledQuantity: number; pendingOrders: number; rejectedOrders: number; cancelledOrders: number }
+}
+export function fetchPaperEntryReport(date: string, signal?: AbortSignal) {
+  return request<PaperEntryReport>(`/api/paper/entry-decisions?date=${encodeURIComponent(date)}`, signal, 'no-store')
+}
+
+export function fetchPaperStatus(signal?: AbortSignal) {
+  return request<PaperStatus>('/api/paper/status', signal, 'no-store')
+}
+
+export function paperStatusSocketUrl() {
+  const url = new URL(apiUrl('/api/paper/stream'), window.location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url.toString()
+}
 
 function apiUrl(path: string): string {
   return `${API_BASE_URL}${path}`
 }
 
-async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(apiUrl(path), { signal })
+async function request<T>(path: string, signal?: AbortSignal, cache?: RequestCache): Promise<T> {
+  const response = await fetch(apiUrl(path), { signal, cache })
   if (!response.ok) {
     let message = `요청 실패 (${response.status})`
     try {
@@ -54,10 +104,6 @@ async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
     throw new Error(message)
   }
   return (await response.json()) as T
-}
-
-export function fetchDates(signal?: AbortSignal): Promise<DatesResponse> {
-  return request<DatesResponse>('/api/options/dates', signal)
 }
 
 export function fetchContracts(
@@ -97,18 +143,6 @@ export function fetchOptionSeriesBars(
   )
 }
 
-export function fetchPairStrategy(
-  signal?: AbortSignal,
-): Promise<PairStrategyResponse> {
-  return request<PairStrategyResponse>('/api/strategy-pair/summary', signal)
-}
-
-export function fetchVolatility(
-  signal?: AbortSignal,
-): Promise<VolatilityResponse> {
-  return request<VolatilityResponse>('/api/volatility', signal)
-}
-
 export function fetchMarketContext(
   date: string,
   minute: number,
@@ -124,33 +158,6 @@ export function fetchMarketContext(
   )
 }
 
-export function fetchBacktestOptions(
-  signal?: AbortSignal,
-): Promise<BacktestOptionsResponse> {
-  return request<BacktestOptionsResponse>('/api/backtest/options', signal)
-}
-
-export function fetchBacktestResult(
-  premiumRange: string,
-  exitMode: BacktestExitMode,
-  liquidityMode: BacktestLiquidityMode,
-  startDate?: string,
-  endDate?: string,
-  signal?: AbortSignal,
-): Promise<BacktestResultResponse> {
-  const query = new URLSearchParams({
-    premiumRange,
-    exitMode,
-    liquidityMode,
-  })
-  if (startDate) query.set('startDate', startDate)
-  if (endDate) query.set('endDate', endDate)
-  return request<BacktestResultResponse>(
-    `/api/backtest/result?${query}`,
-    signal,
-  )
-}
-
 export function fetchMultipleChartsSummary(
   band: 'low' | 'premium',
   signal?: AbortSignal,
@@ -162,10 +169,13 @@ export function fetchMultipleChartsSummary(
   )
 }
 
+export const MULTIPLE_CHART_MAX = 1000
+
 export function fetchMultipleChartsContracts(
   params: {
     multipleMin: number
     multipleMax?: number | null
+    multipleMaxInclusive?: number
     callPut?: 'ALL' | 'CALL' | 'PUT'
     band?: 'low' | 'premium'
     yearFrom?: string | null
@@ -179,7 +189,14 @@ export function fetchMultipleChartsContracts(
     callPut: params.callPut ?? 'ALL',
     band: params.band ?? 'low',
   })
-  if (params.multipleMax != null) {
+  if (params.multipleMaxInclusive !== undefined) {
+    const upper = params.multipleMaxInclusive
+    query.set('multipleMaxInclusive', String(upper))
+    // Older running servers accept an exclusive maximum with a 1e-9 tolerance.
+    if (upper < MULTIPLE_CHART_MAX) {
+      query.set('multipleMax', String(Math.min(upper + 2e-9, MULTIPLE_CHART_MAX)))
+    }
+  } else if (params.multipleMax != null) {
     query.set('multipleMax', String(params.multipleMax))
   }
   if (params.yearFrom) query.set('yearFrom', params.yearFrom)
@@ -187,149 +204,6 @@ export function fetchMultipleChartsContracts(
   if (params.limit) query.set('limit', String(params.limit))
   return request<MultipleChartsContractsResponse>(
     `/api/multiple-charts/contracts?${query}`,
-    signal,
-  )
-}
-
-export function fetchStrategyOneAnalysis(
-  signal?: AbortSignal,
-): Promise<StrategyAnalysisResponse> {
-  return request<StrategyAnalysisResponse>(
-    '/api/strategy-analysis/strategy-1',
-    signal,
-  )
-}
-
-export function fetchStrategyTwoAnalysis(
-  signal?: AbortSignal,
-): Promise<StrategyTwoAnalysisResponse> {
-  return request<StrategyTwoAnalysisResponse>(
-    '/api/strategy-analysis/strategy-2',
-    signal,
-  )
-}
-
-export function fetchStrategyTwoV02Analysis(
-  signal?: AbortSignal,
-): Promise<StrategyTwoAnalysisResponse> {
-  return request<StrategyTwoAnalysisResponse>(
-    '/api/strategy-analysis/strategy-2-v02',
-    signal,
-  )
-}
-
-export function fetchStrategyTwoV03Analysis(
-  signal?: AbortSignal,
-): Promise<StrategyTwoAnalysisResponse> {
-  return request<StrategyTwoAnalysisResponse>(
-    '/api/strategy-analysis/strategy-2-v03',
-    signal,
-  )
-}
-
-export function fetchStrategyThreeAnalysis(
-  signal?: AbortSignal,
-): Promise<StrategyThreeAnalysisResponse> {
-  return request<StrategyThreeAnalysisResponse>(
-    '/api/strategy-analysis/strategy-3',
-    signal,
-  )
-}
-
-export function fetchStrategyThreeV02Analysis(
-  signal?: AbortSignal,
-): Promise<StrategyThreeV02AnalysisResponse> {
-  return request<StrategyThreeV02AnalysisResponse>(
-    '/api/strategy-analysis/strategy-3-v02',
-    signal,
-  )
-}
-
-export function fetchStrategyThreeV03Analysis(
-  signal?: AbortSignal,
-): Promise<StrategyThreeV03AnalysisResponse> {
-  return request<StrategyThreeV03AnalysisResponse>(
-    '/api/strategy-analysis/strategy-3-v03',
-    signal,
-  )
-}
-
-export function fetchStrategyThreeV04Analysis(
-  signal?: AbortSignal,
-): Promise<StrategyThreeV04AnalysisResponse> {
-  return request<StrategyThreeV04AnalysisResponse>(
-    '/api/strategy-analysis/strategy-3-v04',
-    signal,
-  )
-}
-
-export function fetchStrategyFourAnalysis(
-  signal?: AbortSignal,
-): Promise<StrategyFourAnalysisResponse> {
-  return request<StrategyFourAnalysisResponse>(
-    '/api/strategy-analysis/strategy-4',
-    signal,
-  )
-}
-
-export function fetchStrategyFiveAnalysis(
-  signal?: AbortSignal,
-): Promise<StrategyFiveAnalysisResponse> {
-  return request<StrategyFiveAnalysisResponse>(
-    '/api/strategy-analysis/strategy-5',
-    signal,
-  )
-}
-
-export function fetchStrategyFiveV03Analysis(
-  signal?: AbortSignal,
-): Promise<StrategyFiveV03AnalysisResponse> {
-  return request<StrategyFiveV03AnalysisResponse>(
-    '/api/strategy-analysis/strategy-5-v03',
-    signal,
-  )
-}
-
-export function fetchStrategyFiveV04Analysis(
-  signal?: AbortSignal,
-): Promise<StrategyFiveV04AnalysisResponse> {
-  return request<StrategyFiveV04AnalysisResponse>(
-    '/api/strategy-analysis/strategy-5-v04',
-    signal,
-  )
-}
-
-export function fetchStrategyFiveV05Analysis(
-  signal?: AbortSignal,
-): Promise<StrategyFiveV05AnalysisResponse> {
-  return request<StrategyFiveV05AnalysisResponse>(
-    '/api/strategy-analysis/strategy-5-v05',
-    signal,
-  )
-}
-
-export function fetchStrategyFiveV06Analysis(
-  signal?: AbortSignal,
-): Promise<StrategyFiveV06AnalysisResponse> {
-  return request<StrategyFiveV06AnalysisResponse>(
-    '/api/strategy-analysis/strategy-5-v06',
-    signal,
-  )
-}
-
-export function fetchStrategyPerformanceMetrics(
-  strategy: string,
-  signal?: AbortSignal,
-  riskFreeAnnualPct = 0,
-  targetAnnualPct = 0,
-): Promise<StrategyPerformanceMetricsResponse> {
-  const query = new URLSearchParams({
-    strategy,
-    riskFreeAnnualPct: String(riskFreeAnnualPct),
-    targetAnnualPct: String(targetAnnualPct),
-  })
-  return request<StrategyPerformanceMetricsResponse>(
-    `/api/strategy-analysis/performance-metrics?${query}`,
     signal,
   )
 }
@@ -346,10 +220,12 @@ export function fetchStrategyVersionCatalog(
 export async function fetchStrategyComparison(
   strategies: string[],
   signal?: AbortSignal,
+  year?: string,
 ): Promise<StrategyComparisonResponse> {
   const query = new URLSearchParams({
     strategies: strategies.join(','),
   })
+  if (year && year !== 'ALL') query.set('year', year)
   const response = await fetch(
     apiUrl(`/api/strategy-analysis/comparison?${query}`),
     { signal },
@@ -461,15 +337,36 @@ export function fetchStrategyVersionDetail(
   strategy: string,
   signal?: AbortSignal,
   year?: string | null,
+  range?: { start?: string; end?: string },
 ): Promise<StrategyVersionDetailResponse> {
   const query = new URLSearchParams({ strategy })
   if (year) {
     query.set('year', year)
   }
+  if (range?.start) query.set('start_date', range.start.replaceAll('-', ''))
+  if (range?.end) query.set('end_date', range.end.replaceAll('-', ''))
   return request<StrategyVersionDetailResponse>(
     `/api/strategy-analysis/version-detail?${query}`,
     signal,
   )
+}
+
+export async function downloadStrategyExcel(strategies: string[], start?: string, end?: string, year?: string) {
+  const query = new URLSearchParams({ strategies: strategies.join(',') })
+  if (start) query.set('start_date', start.replaceAll('-', ''))
+  if (end) query.set('end_date', end.replaceAll('-', ''))
+  if (year && year !== 'ALL') query.set('year', year)
+  const response = await fetch(apiUrl(`/api/strategy-analysis/export?${query}`))
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({})) as { detail?: string }
+    throw new Error(body.detail ?? `엑셀 생성 실패 (${response.status})`)
+  }
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `하프컷리버스_main_${year && year !== 'ALL' ? year : '선택기간'}.xlsx`
+  document.body.appendChild(link); link.click(); link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export function fetchStrategySeedBacktest(
@@ -499,5 +396,6 @@ export function fetchStrategyTradeRecords(
   return request<StrategyTradeRecordsResponse>(
     `/api/strategy-analysis/trade-records?${query}`,
     signal,
+    'no-store',
   )
 }
