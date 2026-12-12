@@ -3,6 +3,8 @@ import {
   defaultHorzScaleBehavior,
   type DeepPartial,
   type IChartApi,
+  type IPrimitivePaneRenderer,
+  type ISeriesPrimitive,
   type Mutable,
   type TickMarkWeightValue,
   type Time,
@@ -26,6 +28,7 @@ function dateKey(time: Time) {
 // Keep the expiry date label visible and make all expiry-session ticks bold.
 class ExpiryTimeScale extends DefaultTimeScale {
   private readonly expiryDate: string | undefined
+  private visibleMarks: readonly TimeMark[] = []
 
   constructor(expiryDate?: string) {
     super()
@@ -49,16 +52,46 @@ class ExpiryTimeScale extends DefaultTimeScale {
   }
 
   override maxTickMarkWeight(marks: TimeMark[]): TickMarkWeightValue {
+    this.visibleMarks = marks
     return this.expiryDate ? EXPIRY_WEIGHT as TickMarkWeightValue : super.maxTickMarkWeight(marks)
   }
 
+  expiryLabels(): ISeriesPrimitive<Time> {
+    const renderer: IPrimitivePaneRenderer = {
+      draw: (target) => {
+        target.useMediaCoordinateSpace(({ context, mediaSize }) => {
+          const { fontSize, fontFamily } = this.options().layout
+          // Match Lightweight Charts' time-axis text placement when redrawing the bold labels.
+          const y = 6 + 0.75 * fontSize
+          context.font = `bold ${fontSize}px ${fontFamily}`
+          context.textAlign = 'center'
+          context.textBaseline = 'middle'
+          context.fillStyle = '#000000'
+          for (const mark of this.visibleMarks) {
+            if (mark.weight < EXPIRY_WEIGHT) continue
+            let x = mark.coord
+            if (mark.needAlignCoordinate) {
+              const width = context.measureText(mark.label).width
+              const left = Math.floor(x - width / 2) + 0.5
+              x += Math.max(0, -left) - Math.max(0, left + width - mediaSize.width)
+            }
+            context.fillText(mark.label, x, y)
+          }
+        })
+      },
+    }
+    const views = [{ renderer: () => renderer }]
+    return { timeAxisPaneViews: () => views }
+  }
 }
 
 export function createExpiryChart(
   container: HTMLElement,
   options: DeepPartial<TimeChartOptions>,
   expiryDate?: string,
-): IChartApi {
+) {
+  const timeScale = new ExpiryTimeScale(expiryDate)
   // Extends the standard Time behavior, so this has the same time-chart API.
-  return createChartEx(container, new ExpiryTimeScale(expiryDate), options) as IChartApi
+  const chart = createChartEx(container, timeScale, options) as IChartApi
+  return { chart, expiryLabels: timeScale.expiryLabels() }
 }

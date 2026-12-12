@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { fetchPaperStatus, paperStatusSocketUrl, type PaperStatus } from '../api'
+import { MAIN_STRATEGY_NAME } from '../strategyVersions'
 import { PaperEntryDecisions } from './PaperEntryDecisions'
 import { PaperTrades } from './PaperTrades'
 
@@ -49,7 +50,7 @@ export function PaperTradingPage() {
     {error && <div className="research-error" role="alert">{error}</div>}
     {!status && !error && <p className="research-loading">모의투자 상태를 불러오는 중입니다…</p>}
     {status && <>
-      <section className="research-strategy-heading"><div><span className="research-code">{status.strategy}</span><h2>하프컷 리버스_main · {status.targetMultiple}배</h2><p>{LABELS[status.status] ?? status.status} · {status.reason}</p></div><div className="research-strategy-facts"><span>모의 인증<b>{status.authenticated ? '확인됨' : '대기'}</b></span><span>브로커 WebSocket<b>{status.websocket === 'connected' ? '연결됨' : '대기'}</b></span><span>자동 시작<b>{status.autoStart ? '사용' : '꺼짐'}</b></span></div></section>
+      <section className="research-strategy-heading"><div><span className="research-code">{status.strategy}</span><h2>{MAIN_STRATEGY_NAME} · {status.targetMultiple}배</h2><p>{LABELS[status.status] ?? status.status} · {status.reason}</p></div><div className="research-strategy-facts"><span>모의 인증<b>{status.authenticated ? '확인됨' : '대기'}</b></span><span>브로커 WebSocket<b>{status.websocket === 'connected' ? '연결됨' : '대기'}</b></span><span>자동 시작<b>{status.autoStart ? '사용' : '꺼짐'}</b></span></div></section>
       <section className="research-metrics"><article><small>모의 주문 접수 요청</small><strong>{status.statistics.orders}건</strong><span>접수와 체결은 구별합니다.</span></article><article><small>실제 확인 매수 체결</small><strong>{status.statistics.filledQuantity}계약</strong><span>브로커 체결 내역 기준</span></article><article><small>남은 보유 수량</small><strong>{status.statistics.openQuantity}계약</strong><span>로컬 원장과 계좌 대조</span></article><article><small>실현손익</small><strong>{status.statistics.realizedPnl.toLocaleString('ko-KR')}원</strong><span>왕복 계약당 1,000원 반영</span></article></section>
       <PaperTrades status={status} />
       <PaperEntryDecisions status={status} />

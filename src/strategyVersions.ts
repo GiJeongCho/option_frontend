@@ -1,7 +1,9 @@
+export const MAIN_STRATEGY_NAME = '하프컷 리버스_base'
+
 export const MAIN_VARIANTS = [2, 3, 4, 5, 6].map((multiple) => ({
   version: `S1-v0.${multiple}`,
   multiple,
-  label: `하프컷 리버스_main · ${multiple}배`,
+  label: `${MAIN_STRATEGY_NAME} · ${multiple}배`,
 }))
 
 export function mainVersionFromHash() {

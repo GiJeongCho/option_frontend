@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import './dashboard.css'
 import './workspace.css'
-import { MAIN_VARIANTS, mainVersionFromHash } from './strategyVersions'
+import { MAIN_STRATEGY_NAME, MAIN_VARIANTS, mainVersionFromHash } from './strategyVersions'
 const MultipleChartsPage = lazy(() => import('./components/MultipleChartsPage').then((module) => ({ default: module.MultipleChartsPage })))
 const StrategyVersionPage = lazy(() => import('./components/StrategyVersionPage').then((module) => ({ default: module.StrategyVersionPage })))
 const StrategyComparePage = lazy(() => import('./components/StrategyComparePage').then((module) => ({ default: module.StrategyComparePage })))
@@ -75,7 +75,7 @@ export default function Workspace() {
         <a href="#" className="sidebar-home" aria-current={page === 'home' ? 'page' : undefined} onClick={(event) => { event.preventDefault(); navigate('home') }}>홈<span aria-hidden="true">↗</span></a>
         <h2>{sidebarGroup?.label ?? '메뉴 안내'}</h2>
         <nav>{(sidebarGroup ? [sidebarGroup] : GROUPS).map((group) => <div key={group.id}>{!sidebarGroup && <small className="sidebar-category">{group.label}</small>}{group.items.map((item) => <a key={item.version ?? item.page} href={`#${item.page}${item.version ? `?strategy=${item.version}` : ''}`} aria-current={isCurrent(item) ? 'page' : undefined} onClick={(event) => { event.preventDefault(); navigate(item.page, item.version) }}><span>{item.label}</span><span aria-hidden="true">›</span></a>)}</div>)}</nav>
-        <div className="sidebar-active-strategy"><small>현재 분석 버전</small><strong>하프컷 리버스_main</strong><span>{activeVersion} · {MAIN_VARIANTS.find((item) => item.version === activeVersion)?.multiple ?? 2}배 청산</span></div>
+        <div className="sidebar-active-strategy"><small>현재 분석 버전</small><strong>{MAIN_STRATEGY_NAME}</strong><span>{activeVersion} · {MAIN_VARIANTS.find((item) => item.version === activeVersion)?.multiple ?? 2}배 청산</span></div>
       </aside>
       <main className="workspace-content" id="workspace-main">
         <div className="workspace-breadcrumb"><a href="#" onClick={(event) => { event.preventDefault(); navigate('home') }}>홈</a>{selectedGroup && <><span>/</span><span>{selectedGroup.label}</span><span>/</span><strong>{current?.label}</strong></>}</div>

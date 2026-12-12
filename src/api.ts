@@ -15,6 +15,7 @@ import type {
 } from './types'
 
 import { bundledStrategyLogicDocument } from './strategyLogicDocuments'
+import { MAIN_STRATEGY_NAME } from './strategyVersions'
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
 
@@ -364,7 +365,7 @@ export async function downloadStrategyExcel(strategies: string[], start?: string
   const url = URL.createObjectURL(await response.blob())
   const link = document.createElement('a')
   link.href = url
-  link.download = `하프컷리버스_main_${year && year !== 'ALL' ? year : '선택기간'}.xlsx`
+  link.download = `${MAIN_STRATEGY_NAME}_${year && year !== 'ALL' ? year : '선택기간'}.xlsx`
   document.body.appendChild(link); link.click(); link.remove()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

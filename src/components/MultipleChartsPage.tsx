@@ -5,8 +5,14 @@ import {
   createSeriesMarkers,
   LineStyle,
   LineSeries,
+  type AutoscaleInfo,
+  type CandlestickData,
+  type IRange,
+  type ISeriesPrimitiveAxisView,
+  type LogicalRange,
   type Time,
   type UTCTimestamp,
+  type WhitespaceData,
 } from 'lightweight-charts'
 import {
   fetchMultipleChartsContracts,
@@ -92,14 +98,29 @@ function gapAdjustBars(bars: OptionBar[]): OptionBar[] {
   return adjusted
 }
 
-function priorDayToExpiryBars(bars: OptionBar[], expiryDate: string) {
+function priorTradingDate(bars: OptionBar[], expiryDate: string) {
   let priorDate = ''
   for (const { tradingDate } of bars) {
     if (tradingDate && tradingDate < expiryDate && tradingDate > priorDate) priorDate = tradingDate
   }
+  return priorDate
+}
+
+function priorDayToExpiryBars(bars: OptionBar[], expiryDate: string) {
+  const priorDate = priorTradingDate(bars, expiryDate)
   return bars.filter((bar) =>
     bar.tradingDate && bar.tradingDate >= (priorDate || expiryDate) && bar.tradingDate <= expiryDate,
   )
+}
+
+function latePriorSessionRange(
+  bars: OptionBar[], expiryDate: string, expiryOpen: UTCTimestamp | undefined,
+): IRange<Time> | null {
+  const priorDate = priorTradingDate(bars, expiryDate)
+  const first = bars.find((bar) => bar.tradingDate === priorDate && bar.sortKey >= 1500)
+  const from = first ? first.time as UTCTimestamp : expiryOpen
+  const last = bars.at(-1)
+  return from != null && last ? { from, to: last.time as UTCTimestamp } : null
 }
 
 function formatDate(value: string) {
@@ -137,11 +158,13 @@ interface CompactChartProps {
   maBars: OptionBar[]
   enabledMas: Set<MaPeriod>
   p0: number | null
+  halfPrice: number | null
   buyPrices: number[]
-  opposite?: S1ChartPair
   halfBar?: OptionBar
   height: number
   expiryDate: string
+  detail: boolean
+  fullSeries: boolean
 }
 
 function CompactChart({
@@ -149,18 +172,28 @@ function CompactChart({
   maBars,
   enabledMas,
   p0,
+  halfPrice,
   buyPrices,
-  opposite,
   halfBar,
   height,
   expiryDate,
+  detail,
+  fullSeries,
 }: CompactChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const savedRange = useRef<IRange<Time> | null>(null)
+  const [visibleExtrema, setVisibleExtrema] = useState<{ high: number; low: number } | null>(null)
 
   useEffect(() => {
     const container = containerRef.current
     if (!container || bars.length === 0) return
 
+    const realBars = bars.filter((bar) => !bar.synthetic)
+    const expiryStartIndex = realBars.findIndex((bar) => bar.tradingDate === expiryDate)
+    const openingTime = Date.parse(`${formatDate(expiryDate)}T09:00:00+09:00`) / 1000
+    const expiryOpen = expiryStartIndex >= 0 && Number.isFinite(openingTime)
+      ? openingTime as UTCTimestamp
+      : undefined
     const dayStarts = new Set<number>()
     let previousDay = ''
     for (const bar of bars) {
@@ -168,7 +201,8 @@ function CompactChart({
       if (day !== previousDay) dayStarts.add(bar.time)
       previousDay = day
     }
-    const chart = createExpiryChart(container, {
+    const levels = [p0, halfPrice, ...buyPrices].filter((price) => price != null)
+    const { chart, expiryLabels } = createExpiryChart(container, {
       width: container.clientWidth,
       height,
       layout: {
@@ -180,13 +214,20 @@ function CompactChart({
         vertLines: { color: 'rgba(148, 163, 184, 0.12)' },
         horzLines: { color: 'rgba(148, 163, 184, 0.16)' },
       },
-      rightPriceScale: { borderColor: '#e2e8f0' },
+      leftPriceScale: { visible: detail && levels.length > 0, borderColor: '#e2e8f0' },
+      rightPriceScale: { visible: true, borderColor: '#e2e8f0' },
+      handleScroll: { vertTouchDrag: !detail },
       timeScale: {
         borderColor: '#e2e8f0',
         timeVisible: true,
         secondsVisible: false,
         allowBoldLabels: true,
+        tickMarkMaxCharacterLength: 11,
+        lockVisibleTimeRangeOnResize: detail,
         tickMarkFormatter: (time: Time) => {
+          if (time === expiryOpen) {
+            return `${KST_DAY_FORMATTER.format(new Date(time * 1000))} 09:00`
+          }
           if (typeof time === 'number' && dayStarts.has(time)) {
             return KST_DAY_FORMATTER.format(new Date(time * 1000))
           }
@@ -199,8 +240,8 @@ function CompactChart({
       },
     }, expiryDate)
 
-    const realBars = bars.filter((bar) => !bar.synthetic)
     const candleSeries = chart.addSeries(CandlestickSeries, {
+      priceScaleId: 'right',
       upColor: '#dc2626',
       downColor: '#2563eb',
       borderUpColor: '#dc2626',
@@ -208,16 +249,32 @@ function CompactChart({
       wickUpColor: '#dc2626',
       wickDownColor: '#2563eb',
       priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+      autoscaleInfoProvider: detail && levels.length ? (base: () => AutoscaleInfo | null) => {
+        const info = base()
+        if (!info?.priceRange) return info
+        return {
+          ...info,
+          priceRange: {
+            minValue: Math.min(info.priceRange.minValue, ...levels),
+            maxValue: Math.max(info.priceRange.maxValue, ...levels),
+          },
+        }
+      } : undefined,
     })
-    candleSeries.setData(
-      realBars.map((bar) => ({
-        time: bar.time as UTCTimestamp,
-        open: bar.open,
-        high: bar.high,
-        low: bar.low,
-        close: bar.close,
-      })),
-    )
+    candleSeries.attachPrimitive(expiryLabels)
+    const candleData: (CandlestickData<Time> | WhitespaceData<Time>)[] = realBars.map((bar) => ({
+      time: bar.time as UTCTimestamp,
+      open: bar.open,
+      high: bar.high,
+      low: bar.low,
+      close: bar.close,
+    }))
+    if (expiryOpen != null && realBars[expiryStartIndex].time > expiryOpen) {
+      dayStarts.delete(realBars[expiryStartIndex].time)
+      // Mark the session boundary without plotting a price before the first real trade.
+      candleData.splice(expiryStartIndex, 0, { time: expiryOpen })
+    }
+    candleSeries.setData(candleData)
     const barsByTime = new Map(realBars.map((bar) => [bar.time, bar]))
     const detachTooltip = attachCandleTooltip(chart, container, () => barsByTime)
 
@@ -227,7 +284,7 @@ function CompactChart({
         color: P0_COLOR,
         lineWidth: 1,
         lineStyle: LineStyle.Solid,
-        axisLabelVisible: true,
+        axisLabelVisible: !detail,
         title: 'P0',
       })
     }
@@ -237,28 +294,49 @@ function CompactChart({
         color: BUY_COLOR,
         lineWidth: 1,
         lineStyle: LineStyle.LargeDashed,
-        axisLabelVisible: index === 0 && price !== p0,
+        axisLabelVisible: !detail && index === 0 && price !== p0,
         title: '매수가',
       })
     }
-    if (opposite) {
+    if (halfPrice != null) {
       candleSeries.createPriceLine({
-        price: opposite.p0 / 2,
+        price: halfPrice,
         color: HALF_COLOR,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: false,
-        title: '0.5×P0',
+        title: HALF_PRICE_LABEL,
       })
-      if (halfBar) {
-        createSeriesMarkers(candleSeries, [{
-          time: halfBar.time as UTCTimestamp,
-          position: 'aboveBar',
-          shape: 'arrowDown',
-          color: HALF_COLOR,
-          text: '반토막 ' + formatMinute(halfBar.sortKey) + ' · ' + halfBar.close.toFixed(2),
-        }])
-      }
+    }
+    if (detail && levels.length) {
+      const pane = chart.panes()[0]
+      const axisViews = candleSeries.priceLines().map((line): ISeriesPrimitiveAxisView => {
+        const { color, price, title } = line.options()
+        const label = `${title} ${price.toFixed(title === HALF_PRICE_LABEL ? 3 : 2)}`
+        return {
+          coordinate: () => candleSeries.priceToCoordinate(price) ?? -1,
+          text: () => label,
+          textColor: () => '#fff',
+          backColor: () => color,
+          tickVisible: () => false,
+          visible: () => {
+            const y = candleSeries.priceToCoordinate(price)
+            return y != null && y >= 0 && y <= pane.getHeight()
+          },
+        }
+      })
+      // An empty series hosts the left labels without creating ticks or a second price range.
+      const labelSeries = chart.addSeries(LineSeries, { priceScaleId: 'left' })
+      labelSeries.attachPrimitive({ priceAxisViews: () => axisViews })
+    }
+    if (halfBar) {
+      createSeriesMarkers(candleSeries, [{
+        time: halfBar.time as UTCTimestamp,
+        position: 'aboveBar',
+        shape: 'arrowDown',
+        color: HALF_COLOR,
+        text: '반토막 ' + formatMinute(halfBar.sortKey) + ' · ' + halfBar.close.toFixed(2),
+      }])
     }
 
     // Warm up moving averages with the full adjusted series before clipping.
@@ -268,6 +346,7 @@ function CompactChart({
       if (!enabledMas.has(period)) continue
       const config = MA_CONFIG[period]
       const series = chart.addSeries(LineSeries, {
+        priceScaleId: 'right',
         color: config.color,
         lineWidth: 1,
         priceLineVisible: false,
@@ -281,21 +360,71 @@ function CompactChart({
       )
     }
 
-    chart.timeScale().fitContent()
+    const timeScale = chart.timeScale()
+    const lastBar = realBars.at(-1)
+    const lastIndex = lastBar ? timeScale.timeToIndex(lastBar.time as UTCTimestamp) ?? -1 : -1
+    function updateVisibleExtrema(range: LogicalRange | null) {
+      let high = -Infinity
+      let low = Infinity
+      if (range) {
+        // Include boundary candles even when the chart reports a slightly rounded index.
+        const first = Math.max(0, Math.ceil(range.from - 1e-6))
+        const last = Math.min(lastIndex, Math.floor(range.to + 1e-6))
+        for (let index = first; index <= last; index++) {
+          const candle = candleSeries.dataByIndex(index)
+          if (!candle || !('high' in candle)) continue
+          high = Math.max(high, candle.high)
+          low = Math.min(low, candle.low)
+        }
+      }
+      const next = high === -Infinity ? null : { high, low }
+      setVisibleExtrema((previous) =>
+        previous?.high === next?.high && previous?.low === next?.low ? previous : next,
+      )
+    }
+
+    if (detail) timeScale.subscribeVisibleLogicalRangeChange(updateVisibleExtrema)
+    const initialRange = detail
+      ? savedRange.current ?? (fullSeries ? null : latePriorSessionRange(realBars, expiryDate, expiryOpen))
+      : null
+    if (initialRange) timeScale.setVisibleRange(initialRange)
+    else timeScale.fitContent()
+
+    let viewportReady = false
+    const initialFrame = detail ? requestAnimationFrame(() => {
+      viewportReady = true
+      updateVisibleExtrema(timeScale.getVisibleLogicalRange())
+    }) : null
+
     const observer = new ResizeObserver(([entry]) => {
       chart.applyOptions({ width: entry.contentRect.width })
-      chart.timeScale().fitContent()
+      if (!detail) timeScale.fitContent()
     })
     observer.observe(container)
 
     return () => {
       observer.disconnect()
+      if (initialFrame != null) cancelAnimationFrame(initialFrame)
+      if (detail) {
+        timeScale.unsubscribeVisibleLogicalRangeChange(updateVisibleExtrema)
+        if (viewportReady) savedRange.current = timeScale.getVisibleRange()
+      }
       detachTooltip()
       chart.remove()
     }
-  }, [bars, maBars, enabledMas, p0, buyPrices, opposite, halfBar, height, expiryDate])
+  }, [bars, maBars, enabledMas, p0, halfPrice, buyPrices, halfBar, height, expiryDate, detail, fullSeries])
 
-  return <div className="multiple-mini-chart" ref={containerRef} style={{ height }} />
+  return (
+    <>
+      {detail && (
+        <div className="multiple-price-levels" title="현재 보이는 분봉의 갭보정 가격">
+          <span>화면 최고가 {visibleExtrema?.high.toFixed(2) ?? '—'}</span>
+          <span>화면 최저가 {visibleExtrema?.low.toFixed(2) ?? '—'}</span>
+        </div>
+      )}
+      <div className="multiple-mini-chart" ref={containerRef} style={{ height }} />
+    </>
+  )
 }
 
 interface ContractFills {
@@ -304,9 +433,10 @@ interface ContractFills {
   opposite: S1ChartPair | null
 }
 
-const P0_COLOR = '#1d4ed8'
+const P0_COLOR = '#000000'
 const BUY_COLOR = '#b91c1c'
-const HALF_COLOR = '#b45309'
+const HALF_COLOR = '#1d4ed8'
+const HALF_PRICE_LABEL = '50% P0'
 const NO_BUY_PRICES: number[] = []
 
 function contractKey(date: string, code: string) {
@@ -337,7 +467,7 @@ function useSeriesBars(date: string, code: string, load: boolean) {
 
 interface ContractChartProps {
   contract: MultipleChartContract
-  fills: ContractFills | null | undefined
+  fillsByContract: ReadonlyMap<string, ContractFills> | null
   fullSeries: boolean
 }
 
@@ -350,6 +480,7 @@ function ExpiryContractChart({
   opposite,
   fullSeries,
   enabledMas,
+  detail,
   height = 320,
 }: {
   bars: OptionBar[]
@@ -360,18 +491,20 @@ function ExpiryContractChart({
   opposite?: S1ChartPair
   fullSeries: boolean
   enabledMas: Set<MaPeriod>
+  detail: boolean
   height?: number
 }) {
-  const adjusted = useMemo(() => gapAdjustBars(bars), [bars])
+  const adjusted = useMemo(() => gapAdjustBars(bars.filter((bar) => bar.sortKey >= 900)), [bars])
   const shownBars = useMemo(
-    () => fullSeries ? adjusted : priorDayToExpiryBars(adjusted, expiryDate),
-    [adjusted, expiryDate, fullSeries],
+    () => fullSeries || detail ? adjusted : priorDayToExpiryBars(adjusted, expiryDate),
+    [adjusted, expiryDate, fullSeries, detail],
   )
   const p0 = useMemo(() => {
     if (recordedP0 != null) return recordedP0
     const expiryBars = bars.filter((bar) => bar.tradingDate === expiryDate && bar.volume > 0)
     return findP0Observation(expiryBars)?.price ?? null
   }, [bars, expiryDate, recordedP0])
+  const halfPrice = p0 != null && (detail || opposite) ? p0 / 2 : null
   const halfMinute = opposite?.halfMinute
   const halfBar = halfMinute == null ? undefined : bars.find((bar) =>
     bar.tradingDate === expiryDate && bar.sortKey === halfMinute && !bar.synthetic && bar.volume > 0,
@@ -385,11 +518,12 @@ function ExpiryContractChart({
     <div className="multiple-card-chart">
       <div className="multiple-price-levels">
         <span style={{ color: P0_COLOR }}>P0 {p0?.toFixed(2) ?? '—'}</span>
-        {opposite && (
+        {halfPrice != null && (
           <span style={{ color: HALF_COLOR }}>
-            0.5×P0 {(opposite.p0 / 2).toFixed(3)} · {halfMinute == null
-              ? '반토막 없음'
-              : '반토막 ' + formatMinute(halfMinute)}
+            {HALF_PRICE_LABEL} {halfPrice.toFixed(3)}
+            {opposite && (halfMinute == null
+              ? ' · 반토막 없음'
+              : ' · 반토막 ' + formatMinute(halfMinute))}
             {halfBar && ' · 종가 ' + halfBar.close.toFixed(2)}
           </span>
         )}
@@ -404,11 +538,13 @@ function ExpiryContractChart({
         maBars={adjusted}
         enabledMas={enabledMas}
         p0={p0}
+        halfPrice={halfPrice}
         buyPrices={buyPrices}
-        opposite={opposite}
         halfBar={halfBar}
         height={height}
         expiryDate={expiryDate}
+        detail={detail}
+        fullSeries={fullSeries}
       />
     </div>
   )
@@ -418,15 +554,19 @@ function OppositeContractChart({
   expiryDate,
   callPut,
   opposite,
+  buyPrices,
   fullSeries,
   enabledMas,
+  detail,
   height,
 }: {
   expiryDate: string
   callPut: 'CALL' | 'PUT'
   opposite: S1ChartPair
+  buyPrices?: number[]
   fullSeries: boolean
   enabledMas: Set<MaPeriod>
+  detail: boolean
   height: number
 }) {
   const { bars, error } = useSeriesBars(expiryDate, opposite.code, true)
@@ -441,9 +581,11 @@ function OppositeContractChart({
           bars={bars}
           expiryDate={expiryDate}
           recordedP0={opposite.p0}
+          buyPrices={buyPrices}
           opposite={opposite}
           enabledMas={enabledMas}
           fullSeries={fullSeries}
+          detail={detail}
           height={height}
         />
       )}
@@ -453,18 +595,20 @@ function OppositeContractChart({
 
 function ContractCharts({
   contract,
-  fills,
+  fillsByContract,
   fullSeries,
   enabledMas,
   visible,
+  detail = false,
   height = 320,
-}: ContractChartProps & { enabledMas: Set<MaPeriod>; visible: boolean; height?: number }) {
+}: ContractChartProps & { enabledMas: Set<MaPeriod>; visible: boolean; detail?: boolean; height?: number }) {
   const { expiryDate, code } = contract
   const { bars, error } = useSeriesBars(expiryDate, code, visible)
+  const fills = fillsByContract ? fillsByContract.get(contractKey(expiryDate, code)) ?? null : undefined
   const opposite = fills?.opposite ?? contract.s1Pair
 
   return (
-    <div className={opposite && visible ? 'multiple-chart-pair has-opposite' : 'multiple-chart-pair'}>
+    <div className="multiple-chart-pair">
       <div className="multiple-chart-panel">
         {opposite && <div className="multiple-chart-panel-label">선택 종목 · {contract.callPut} · {code}</div>}
         {error || !bars ? (
@@ -480,6 +624,7 @@ function ContractCharts({
             showNoFills={fills !== undefined}
             enabledMas={enabledMas}
             fullSeries={fullSeries}
+            detail={detail}
             height={height}
           />
         )}
@@ -490,8 +635,10 @@ function ContractCharts({
           expiryDate={expiryDate}
           callPut={contract.callPut === 'CALL' ? 'PUT' : 'CALL'}
           opposite={opposite}
+          buyPrices={detail ? fillsByContract?.get(contractKey(expiryDate, opposite.code))?.buyPrices : undefined}
           fullSeries={fullSeries}
           enabledMas={enabledMas}
+          detail={detail}
           height={height}
         />
       )}
@@ -506,7 +653,7 @@ function ContractCharts({
 
 function ContractCard({
   contract,
-  fills,
+  fillsByContract,
   fullSeries,
   enabledMas,
   onOpen,
@@ -553,7 +700,7 @@ function ContractCard({
       </div>
       <ContractCharts
         contract={contract}
-        fills={fills}
+        fillsByContract={fillsByContract}
         enabledMas={enabledMas}
         fullSeries={fullSeries}
         visible={visible}
@@ -569,13 +716,58 @@ function ContractCard({
 
 function DetailModal({
   contract,
-  fills,
+  fillsByContract,
   fullSeries,
   onClose,
 }: ContractChartProps & { onClose: () => void }) {
+  const modalRef = useRef<HTMLDivElement>(null)
   const [enabledMas, setEnabledMas] = useState<Set<MaPeriod>>(
-    () => new Set<MaPeriod>([5, 20, 60]),
+    () => new Set<MaPeriod>([5, 20, 60, 120]),
   )
+
+  useEffect(() => {
+    const modal = modalRef.current
+    if (!modal) return
+    let drag: { x: number; y: number; scrollTop: number; direction?: 'horizontal' | 'vertical' } | null = null
+
+    const startDrag = (event: MouseEvent) => {
+      if (event.button !== 0 || modal.scrollHeight <= modal.clientHeight) return
+      if (!(event.target instanceof Element) || !event.target.closest('.multiple-mini-chart')) return
+      drag = { x: event.clientX, y: event.clientY, scrollTop: modal.scrollTop }
+    }
+
+    const moveDrag = (event: MouseEvent) => {
+      if (!drag) return
+      if (!(event.buttons & 1)) {
+        drag = null
+        return
+      }
+      const deltaX = event.clientX - drag.x
+      const deltaY = event.clientY - drag.y
+      if (!drag.direction && Math.max(Math.abs(deltaX), Math.abs(deltaY)) >= 5) {
+        drag.direction = Math.abs(deltaY) > Math.abs(deltaX) ? 'vertical' : 'horizontal'
+      }
+      if (drag.direction !== 'vertical') return
+      event.preventDefault()
+      event.stopPropagation()
+      modal.scrollTop = drag.scrollTop - deltaY
+    }
+
+    function finishDrag() {
+      drag = null
+    }
+
+    modal.addEventListener('mousedown', startDrag, true)
+    window.addEventListener('mousemove', moveDrag, true)
+    window.addEventListener('mouseup', finishDrag, true)
+    window.addEventListener('blur', finishDrag)
+    return () => {
+      modal.removeEventListener('mousedown', startDrag, true)
+      window.removeEventListener('mousemove', moveDrag, true)
+      window.removeEventListener('mouseup', finishDrag, true)
+      window.removeEventListener('blur', finishDrag)
+    }
+  }, [])
 
   function toggleMa(period: MaPeriod) {
     setEnabledMas((current) => {
@@ -595,6 +787,7 @@ function DetailModal({
     >
       <div
         className="multiple-modal"
+        ref={modalRef}
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -626,10 +819,11 @@ function DetailModal({
         <div className="multiple-modal-chart">
           <ContractCharts
             contract={contract}
-            fills={fills}
+            fillsByContract={fillsByContract}
             enabledMas={enabledMas}
             fullSeries={fullSeries}
             visible
+            detail
             height={440}
           />
         </div>
@@ -803,7 +997,7 @@ export function MultipleChartsPage() {
   const [callPut, setCallPut] = useState<CallPutFilter>('ALL')
   const [year, setYear] = useState<string>('ALL')
   const [enabledMas, setEnabledMas] = useState<Set<MaPeriod>>(
-    () => new Set<MaPeriod>([5, 20, 60]),
+    () => new Set<MaPeriod>([120]),
   )
   const [result, setResult] = useState<{
     key: string
@@ -844,10 +1038,6 @@ export function MultipleChartsPage() {
       })
     return () => controller.abort()
   }, [])
-
-  function fillsFor(contract: MultipleChartContract) {
-    return fillsByContract ? fillsByContract.get(contractKey(contract.expiryDate, contract.code)) ?? null : undefined
-  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1027,7 +1217,7 @@ export function MultipleChartsPage() {
           <ContractCard
             contract={contract}
             enabledMas={enabledMas}
-            fills={fillsFor(contract)}
+            fillsByContract={fillsByContract}
             fullSeries={fullSeries}
             key={contractKey(contract.expiryDate, contract.code)}
             onOpen={setSelected}
@@ -1043,7 +1233,7 @@ export function MultipleChartsPage() {
       {selected ? (
         <DetailModal
           contract={selected}
-          fills={fillsFor(selected)}
+          fillsByContract={fillsByContract}
           fullSeries={fullSeries}
           key={contractKey(selected.expiryDate, selected.code)}
           onClose={() => setSelected(null)}
