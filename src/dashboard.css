@@ -5454,6 +5454,127 @@ select:focus {
   margin-top: 18px;
 }
 
+.multiple-expiry-filter {
+  align-self: flex-start;
+  width: min(320px, 100%);
+  padding: 12px;
+  border: 1px solid #d5dee9;
+  border-radius: 10px;
+  background: #fff;
+  color: #475569;
+  font-size: 13px;
+}
+
+.multiple-expiry-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.multiple-expiry-heading h2 {
+  margin: 0;
+  color: #173850;
+  font-size: 15px;
+}
+
+.multiple-expiry-heading > span { margin-left: auto; }
+
+.multiple-period-apply,
+.multiple-expiry-clear,
+.multiple-calendar-head button {
+  padding: 7px 11px;
+  border: 1px solid #d5dee9;
+  border-radius: 7px;
+  color: #183e56;
+  background: #fff;
+  cursor: pointer;
+}
+
+.multiple-expiry-clear { padding: 4px 6px; color: #53667a; }
+
+.multiple-period-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 8px;
+  margin-bottom: 12px;
+}
+
+.multiple-period-fields label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.multiple-period-fields input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 6px;
+  border: 1px solid #d5dee9;
+  border-radius: 7px;
+  background: #fff;
+  color: #173850;
+}
+
+.multiple-period-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+
+.multiple-period-apply { padding: 4px 7px; background: #edf6f5; }
+.multiple-period-apply:disabled { cursor: default; color: #64748b; background: #f3f5f7; }
+.multiple-period-actions small { color: #64748b; }
+.multiple-period-error { grid-column: 1 / -1; color: #b91c1c; }
+
+.multiple-calendar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  color: #173850;
+}
+
+.multiple-calendar-head button {
+  min-width: 32px;
+  padding: 3px 7px;
+  font-size: 19px;
+}
+
+.multiple-calendar-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+  text-align: center;
+}
+
+.multiple-calendar-days > span { padding: 5px 0; color: #64748b; font-size: 11px; }
+
+.multiple-calendar-days button {
+  min-height: 31px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: #fff;
+  color: #53667a;
+  cursor: pointer;
+}
+
+.multiple-calendar-days button.has-expiry { background: #edf6f5; color: #115c59; font-weight: 700; }
+.multiple-calendar-days button.is-in-period { background: #dcefee; color: #125553; }
+.multiple-calendar-days button:hover:not([aria-pressed="true"]) { background: #d2e8e7; }
+.multiple-calendar-days button[aria-pressed="true"] { background: #0f766e; color: #fff; font-weight: 700; }
+.multiple-calendar-head button:disabled {
+  background: transparent;
+  color: #a4afbb;
+  cursor: default;
+  font-weight: 400;
+}
+
 .multiple-controls {
   display: flex;
   flex-wrap: wrap;
@@ -5476,6 +5597,16 @@ select:focus {
   font-size: 11px;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+
+.multiple-trade-day-filter select {
+  min-width: 112px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid #d5dee9;
+  border-radius: 8px;
+  color: #1e3a52;
+  background: #fff;
 }
 
 .segmented.wrap {
@@ -5863,14 +5994,8 @@ select:focus {
 
 .multiple-chart-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
-}
-
-@media (max-width: 760px) {
-  .multiple-chart-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .multiple-contract-card {
@@ -5878,24 +6003,38 @@ select:focus {
   flex-direction: column;
   min-width: 0;
   gap: 10px;
-  padding: 14px;
+  padding: clamp(10px, 1.8vw, 22px);
   border: 1px solid rgba(148, 163, 184, 0.25);
   border-radius: 12px;
   background: #fff;
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.15s, box-shadow 0.15s;
-}
-
-.multiple-contract-card:hover {
-  border-color: rgba(15, 23, 42, 0.45);
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.1);
 }
 
 .multiple-card-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.multiple-card-title {
+  margin: 0 0 5px;
+  color: #0f172a;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.multiple-contract-code {
+  margin-left: 9px;
+  color: #64748b;
+  overflow-wrap: anywhere;
+}
+
+.multiple-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
 }
 
 .multiple-expiry-date {
@@ -5968,11 +6107,6 @@ select:focus {
   padding-top: 12px;
 }
 
-.multiple-pair-status {
-  color: #64748b;
-  font-size: 12px;
-}
-
 .multiple-price-levels {
   display: flex;
   flex-wrap: wrap;
@@ -5988,7 +6122,6 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 344px;
   color: #94a3b8;
   font-size: 13px;
 }
@@ -6008,50 +6141,25 @@ select:focus {
   font-size: 11px;
 }
 
-.multiple-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
+.multiple-trade-pnl {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(15, 23, 42, 0.55);
-}
-
-.multiple-modal {
-  width: min(1100px, 96vw);
-  max-height: 92vh;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 20px;
-  background: #fff;
-  border-radius: 16px;
-}
-
-.multiple-modal-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.multiple-modal-head h3 {
-  margin: 0;
-  font-size: 18px;
-  color: #0f172a;
-}
-
-.multiple-modal-head p {
-  margin: 4px 0 0;
-  color: #64748b;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 16px;
+  color: #475569;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
-.multiple-modal-head button {
+.multiple-trade-pnl small {
+  color: #64748b;
+}
+
+.multiple-pnl.profit strong { color: #b91c1c; }
+.multiple-pnl.loss strong { color: #1d4ed8; }
+
+.multiple-opposite-toggle,
+.multiple-align-time {
   height: 32px;
   padding: 0 14px;
   border: 1px solid rgba(148, 163, 184, 0.4);
@@ -6060,7 +6168,12 @@ select:focus {
   cursor: pointer;
 }
 
-.multiple-modal-chart {
-  flex: 0 0 auto;
-  min-height: 466px;
+.multiple-align-time {
+  color: #1e5078;
+  border-color: #b7ccdf;
+}
+
+.multiple-opposite-toggle[aria-expanded="true"] {
+  color: #0f5f5b;
+  background: #edf8f6;
 }

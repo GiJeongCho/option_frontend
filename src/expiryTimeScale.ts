@@ -5,6 +5,8 @@ import {
   type IChartApi,
   type IPrimitivePaneRenderer,
   type ISeriesPrimitive,
+  type ITimeScaleApi,
+  type LogicalRange,
   type Mutable,
   type TickMarkWeightValue,
   type Time,
@@ -53,6 +55,8 @@ class ExpiryTimeScale extends DefaultTimeScale {
 
   override maxTickMarkWeight(marks: TimeMark[]): TickMarkWeightValue {
     this.visibleMarks = marks
+    // Align the viewport's opening and closing labels even when more data can be panned into view.
+    for (const mark of marks) mark.needAlignCoordinate = true
     return this.expiryDate ? EXPIRY_WEIGHT as TickMarkWeightValue : super.maxTickMarkWeight(marks)
   }
 
@@ -94,4 +98,44 @@ export function createExpiryChart(
   // Extends the standard Time behavior, so this has the same time-chart API.
   const chart = createChartEx(container, timeScale, options) as IChartApi
   return { chart, expiryLabels: timeScale.expiryLabels() }
+}
+
+// Callers give the charts the same time points so their logical indexes match.
+export type ExpiryChartPanel = 'main' | 'opposite'
+
+export function createSyncedExpiryViewport() {
+  const scales = new Map<ExpiryChartPanel, ITimeScaleApi<Time>>()
+  let updating = false
+
+  const otherPanel = (panel: ExpiryChartPanel) => panel === 'main' ? 'opposite' : 'main'
+
+  function syncFrom(panel: ExpiryChartPanel, range: LogicalRange | null, force = false) {
+    const peer = scales.get(otherPanel(panel))
+    if (!peer || !range || updating) return
+    const current = peer.getVisibleLogicalRange()
+    if (!force && current && Math.abs(current.from - range.from) < 1e-6 && Math.abs(current.to - range.to) < 1e-6) return
+    updating = true
+    try {
+      peer.setVisibleLogicalRange(range)
+    } finally {
+      updating = false
+    }
+  }
+
+  return {
+    connect(panel: ExpiryChartPanel, scale: ITimeScaleApi<Time>) {
+      const sharedRange = scales.get(otherPanel(panel))?.getVisibleLogicalRange()
+      if (sharedRange) scale.setVisibleLogicalRange(sharedRange)
+      scales.set(panel, scale)
+      const sync = (range: LogicalRange | null) => syncFrom(panel, range)
+      scale.subscribeVisibleLogicalRangeChange(sync)
+      return () => {
+        scales.delete(panel)
+        scale.unsubscribeVisibleLogicalRangeChange(sync)
+      }
+    },
+    alignOpposite() {
+      syncFrom('main', scales.get('main')?.getVisibleLogicalRange() ?? null, true)
+    },
+  }
 }

@@ -119,6 +119,9 @@ export interface MultipleChartContract {
   s1Pair?: S1ChartPair | null
 }
 
+export type MultipleTradeDays = 'all' | 'entry' | 'profit' | 'loss'
+export type ExpiryPeriod = { from: string; to: string }
+
 export interface MultipleChartsContractsResponse {
   band: string
   bandLabel: string
@@ -131,6 +134,10 @@ export interface MultipleChartsContractsResponse {
   contractCount: number
   expiryDayCount: number
   truncated: boolean
+  tradeDays?: MultipleTradeDays
+  expiryDate?: string | null
+  expiryFrom?: string | null
+  expiryTo?: string | null
   contracts: MultipleChartContract[]
 }
 
@@ -148,6 +155,7 @@ export interface MultipleChartsSummaryResponse {
   bandLabel: string
   totalContracts: number
   totalExpiryDays: number
+  expiryDates?: string[]
   years: string[]
   standardRungs: MultipleChartsRungStat[]
   bands: { key: string; label: string }[]
@@ -1504,7 +1512,7 @@ export interface StrategyTrade {
   entryCashCost?: number
   realizedPnl?: number | null
   realizedReturnPct?: number | null
-  stopPolicy?: 'NO_PRICE_STOP' | 'P0_0991_FLOOR'
+  stopPolicy?: 'NO_PRICE_STOP' | 'P0_0991_FLOOR' | 'AVG_P0_0991'
   stopPrice?: number | null
   executionContext?: {
     mode: string
@@ -1657,6 +1665,8 @@ export interface StrategyPerformanceMetricsResponse {
 
 export interface StrategyVersionMetadata {
   targetMultiple?: number
+  /** 'base' (S1-v0.x) or 'base2' (S1-v1.x); groups strategies in menus and comparisons. */
+  base?: string
   family: string
   familyLabel: string
   title: string

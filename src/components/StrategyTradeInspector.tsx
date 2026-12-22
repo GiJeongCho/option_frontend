@@ -289,6 +289,11 @@ function isHalfCutReverseStrategy(strategy: string) {
 }
 
 function stopPolicyLabel(trade: StrategyTrade) {
+  if (trade.stopPolicy === 'AVG_P0_0991') {
+    return trade.stopPrice != null
+      ? `가격 손절선 ${priceLabel(trade.stopPrice)} · 종목 평균가 ≥ P0, P0×9.91%를 0.01 단위로 내림`
+      : '가격 손절 없음 · 종목 평균가 < P0'
+  }
   if (trade.stopPolicy === 'NO_PRICE_STOP') return '가격 손절 없음 · 실제 매수가 < P0'
   if (trade.stopPolicy === 'P0_0991_FLOOR' && trade.stopPrice != null) {
     return `가격 손절선 ${priceLabel(trade.stopPrice)} · 실제 매수가 ≥ P0, P0×9.91%를 0.01 단위로 내림`
@@ -301,6 +306,10 @@ function tradeReasonDetail(strategy: string, record: StrategyTradeRecord, trade:
     ? buyLogicDetail(strategy, record.callPut, trade.reason, record)
     : reasonDetail(trade.reason)
   if (!trade.stopPolicy) return detail
+  if (/^S1-v1\.[2345]$/.test(strategy)) {
+    // base2: one stop/target for the whole code, judged on its average fill price.
+    return detail + ' ' + stopPolicyLabel(trade) + '. 같은 종목 청산은 먼저 산 lot부터 나눠 표시하며 같은 봉에서는 손절 우선.'
+  }
   if (/^S1-v0\.[23456]$/.test(strategy)) {
     const exit = trade.reason.startsWith('TARGET_')
       ? '고가가 호가 단위로 올린 목표가를 1호가 초과해야 익절하며, 목표가와 발동 분봉 시가 중 높은 가격으로 청산.'
@@ -345,7 +354,15 @@ function buyLogicDetail(
 function reasonShort(reason: string): string {
   const target = reason.match(/^TARGET_(\d+)X(?:_ALL)?$/)
   if (target) return `${target[1]}배 익절`
+  const average = reason.match(/^AVG_TARGET_(\d+)X$/)
+  if (average) return `평균가 ${average[1]}배 익절`
   switch (reason) {
+    case 'STANDARD_ENTRY':
+      return '표준 후보 진입'
+    case 'AVG_STOP_P0_0991':
+      return '평균가 손절(P0×9.91%)'
+    case 'TIME_1519':
+      return '시간청산(15:19)'
     case 'PAIR_ENTRY_BELOW_P0':
       return 'P0 아래 진입'
     case 'PAIR_ENTRY_MA120_CROSS':
@@ -384,7 +401,20 @@ function reasonDetail(reason: string): string {
   if (target) {
     return `익절: 체결가(진입가)의 ${target[1]}배에 도달해 전량 익절`
   }
+  const average = reason.match(/^AVG_TARGET_(\d+)X$/)
+  if (average) {
+    return `익절: 확정봉 고가가 종목 평균 체결가×${average[1]}(10.00 이상은 0.05 단위 올림)보다 1호가 이상 높아 다음 실제 분봉 시가에 종목 전량 청산`
+  }
   switch (reason) {
+    case 'STANDARD_ENTRY':
+      return (
+        '매수 로직 — 표준 base 후보(P0·고정 짝·짝의 반토막·판단 종가<P0 또는 갭보정 MA120 돌파)의 신호봉 다음 실제 분봉 시가에 매수. ' +
+        '수량은 신호봉 거래량÷10과 남은 예산÷(시가×250,000+500) 중 작은 값. 매수 수수료 포함 하루 500만원, 매도대금 재사용 없음.'
+      )
+    case 'AVG_STOP_P0_0991':
+      return '손절: 종목 평균 체결가가 P0 이상이고 확정봉 저가가 floor(P0×9.91%) 0.01 단위 손절선에 닿아 다음 실제 분봉 시가에 종목 전량 청산'
+    case 'TIME_1519':
+      return '시간청산: 15:19 봉에서 남은 수량을 청산(다음 봉이 없어 마지막 실제 종가)'
     case 'PAIR_ENTRY_BELOW_P0':
       return (
         '매수 로직 — 판단 분봉 종가가 기준가 P0보다 낮아 아래 분기로 결정. 종가 확인 후 ' +

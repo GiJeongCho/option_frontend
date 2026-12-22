@@ -6,14 +6,16 @@ import { StrategyExportButton } from './StrategyExportButton'
 import { StrategyLogicDocument } from './StrategyLogicDocument'
 import { StrategyTradeInspector, type StrategyTradeSelection } from './StrategyTradeInspector'
 
-import { MAIN_STRATEGY_NAME, MAIN_VARIANTS, mainVersionFromHash } from '../strategyVersions'
+import { STRATEGY_BASES, mainVersionFromHash, variantOf } from '../strategyVersions'
 const date = (v: string) => `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`
 const money = (v: number) => `${v > 0 ? '+' : ''}${Math.round(v).toLocaleString('ko-KR')}원`
 const pct = (v: number) => `${v > 0 ? '+' : ''}${v.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`
 
 export function MainStrategyAnalysis() {
   const [version, setVersion] = useState(mainVersionFromHash)
-  const multiple = MAIN_VARIANTS.find((item) => item.version === version)?.multiple ?? 2
+  const variant = variantOf(version)
+  const multiple = variant?.multiple ?? 2
+  const base2 = variant?.base === 'base2'
   const [catalog, setCatalog] = useState<StrategyVersionCatalogResponse | null>(null)
   const [detail, setDetail] = useState<StrategyVersionDetailResponse | null>(null)
   const [logic, setLogic] = useState<StrategyLogicResponse | null>(null)
@@ -86,10 +88,10 @@ export function MainStrategyAnalysis() {
 
   return <div className="research-page">
     <header className="research-page-heading"><div><p className="research-kicker">STRATEGY ANALYSIS</p><h1>전략별 분석</h1><p>매매 규칙부터 일별 손익과 실제 체결까지 한곳에서 확인하세요.</p></div><StrategyExportButton strategies={[version]} year={year} start={applied.start} end={applied.end} /></header>
-    <section className="research-strategy-heading"><div><span className="research-code">{version}</span><span className="research-status">현재 선택</span><h2>{MAIN_STRATEGY_NAME}</h2><p>반대 짝의 반토막 신호 → P0·갭보정 MA120 확인 → 실제 매수가의 {multiple}배에 전량 청산</p></div><div className="research-strategy-facts"><span>일일 예산 <b>500만원</b></span><span>청산 목표 <b>{multiple}배</b></span></div></section>
+    <section className="research-strategy-heading"><div><span className="research-code">{version}</span><span className="research-status">현재 선택</span><h2>{variant?.name}</h2><p>{base2 ? <>반대 짝의 반토막 신호 → P0·갭보정 MA120 확인 → 종목 평균 체결가의 {multiple}배·평균가 손절을 확정봉으로 판단해 다음 봉 시가에 전량 청산</> : <>반대 짝의 반토막 신호 → P0·갭보정 MA120 확인 → 실제 매수가의 {multiple}배에 전량 청산</>}</p></div><div className="research-strategy-facts"><span>일일 예산 <b>500만원</b></span><span>청산 목표 <b>{multiple}배</b></span></div></section>
     <form className="research-toolbar" onSubmit={(event) => { event.preventDefault(); if (start && end && start > end) { setError('시작일이 종료일보다 늦습니다.'); return } setApplied({ start, end }) }}>
       <label>전략<select id="strategy-version-select" value={version} aria-label="전략 선택" disabled={!catalog} onChange={(event) => { window.location.hash = `strategy-analysis?strategy=${event.target.value}` }}>
-        {MAIN_VARIANTS.map((item) => <option key={item.version} value={item.version}>{item.label} · {item.version}</option>)}
+        {STRATEGY_BASES.map((base) => <optgroup key={base.id} label={base.name}>{base.variants.map((item) => <option key={item.version} value={item.version}>{item.label} · {item.version}</option>)}</optgroup>)}
       </select></label>
       <label>기간(연도)<select id="strategy-version-year" value={year} onChange={(event) => { setYear(event.target.value); setStart(''); setEnd(''); setApplied({ start: '', end: '' }) }}><option value="ALL">전체기간</option>{[...availableYears].reverse().map((v) => <option key={v} value={v}>{v}년</option>)}</select></label>
       <label>시작일<input aria-label="시작일" type="date" value={start} onChange={(event) => setStart(event.target.value)} /></label><span className="range-separator">—</span><label>종료일<input aria-label="종료일" type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>

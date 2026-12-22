@@ -4,6 +4,7 @@ import type {
   MarketContextResponse,
   MultipleChartsContractsResponse,
   MultipleChartsSummaryResponse,
+  MultipleTradeDays,
   OptionSeriesBarsResponse,
   Session,
   StrategyComparisonResponse,
@@ -15,13 +16,45 @@ import type {
 } from './types'
 
 import { bundledStrategyLogicDocument } from './strategyLogicDocuments'
-import { MAIN_STRATEGY_NAME } from './strategyVersions'
+import { strategyNameOf } from './strategyVersions'
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
 
+export type PaperProvider = 'kis' | 'db'
+const paperPath = (provider: PaperProvider) => '/api/paper' + (provider === 'db' ? '/db' : '')
+
+export interface PaperStrategyChoice {
+  canChange: boolean; refusal: string | null
+  versions: { version: string; base: string; name: string; multiple: number }[]
+}
+
+/** base3 (S1-v2.5): the independent reversal leg, armed by the day's first base2 fill; null for other strategies. */
+export interface PaperReversalStatus {
+  active: boolean; detail?: string; side?: 'CALL' | 'PUT'; start?: number; trigger?: string
+  first?: { minute: number; code: string } | null; anchors?: number; watch?: number; subscribed?: number
+  refilling?: number; budgetUsed?: number | null
+}
+
+/** One strategy (base, base2, base3 = base2 + reversal) or leg in S1-CMP; realized results only, from `since` on. */
+export interface PaperComparisonRow {
+  key: 'base' | 'base2' | 'base3' | 'reversal'; name: string; parts: string[]; versions: string[]
+  budget: number; budgetUsedToday: number; openQuantity: number; todayPnl: number; totalPnl: number
+  buyQuantity: number; tradeDays: number; winDays: number; lossDays: number
+}
+/** S1-CMP (DB): base, base2 and base3's reversal leg traded side by side in one account, 500만원 each. */
+export interface PaperComparison {
+  since: string | null; date: string; budgetTotal: number
+  strategies: PaperComparisonRow[]; legs: PaperComparisonRow[]
+  daily: { date: string; base: number; base2: number; reversal: number; base3: number; traded: Record<'base' | 'base2' | 'reversal', boolean> }[]
+}
+
 export interface PaperStatus {
   mode: 'paper'; status: string; reason: string; strategy: string; targetMultiple: number
+  strategyBase?: string; strategyName?: string; exitRule?: string; strategyChoice?: PaperStrategyChoice
+  reversal?: PaperReversalStatus | null
+  comparison?: PaperComparison | null
   authenticated: boolean; websocket: string; lastTickAt: string | null
+  lastStreamError?: string | null; orderConnectionVerified?: boolean | null
   progress: { current: number; total: number }; autoStart: boolean
   accountConfigured: boolean; htsConfigured: boolean
   tradingDate?: string; actualExpiry?: string | null
@@ -56,13 +89,23 @@ export interface PaperTradeRecord {
   id: number | string; date: string; code: string; optionType: string | null; side: 'BUY' | 'SELL'; quantity: number
   price: number; gross: number; fee: number; cashflow: number; realizedPnl: number | null; confirmedAt: string | null
   source: string; strategy: string; reason: string
+  /** Leg of the trade (a sell or settlement takes its buy's); null for test orders. */
+  leg?: 'base' | 'base2' | 'reversal' | null
 }
 export interface PaperTradeReport {
   date: string; availableDates: string[]; records: PaperTradeRecord[]; readError?: string; timeBasis: string
   summary: { buyQuantity: number; sellQuantity: number; buyAmount: number; sellAmount: number; fees: number; realizedPnl: number }
 }
-export function fetchPaperTrades(date: string, signal?: AbortSignal) {
-  return request<PaperTradeReport>(`/api/paper/trades?date=${encodeURIComponent(date)}`, signal, 'no-store')
+/** base (S1-v0.x), base2 (S1-v1.x), base3 (S1-v2.5) or, for DB, S1-CMP; the server refuses 08:50~15:30 and while anything is held or working. */
+export async function selectPaperStrategy(provider: PaperProvider, version: string) {
+  const response = await fetch(apiUrl(`${paperPath(provider)}/strategy?version=${encodeURIComponent(version)}`), { method: 'POST' })
+  const body = await response.json().catch(() => ({})) as { detail?: string; strategy?: string }
+  if (!response.ok) throw new Error(body.detail ?? `전략 변경 실패 (${response.status})`)
+  return body
+}
+
+export function fetchPaperTrades(date: string, signal?: AbortSignal, provider: PaperProvider = 'kis') {
+  return request<PaperTradeReport>(`${paperPath(provider)}/trades?date=${encodeURIComponent(date)}`, signal, 'no-store')
 }
 
 export interface PaperEntryReason { reason: string; title: string; detail: string; category: string; facts: Record<string, unknown> }
@@ -74,16 +117,16 @@ export interface PaperEntryReport {
   currentReasons: PaperEntryReason[]
   summary: { orderRequests: number; filledQuantity: number; pendingOrders: number; rejectedOrders: number; cancelledOrders: number }
 }
-export function fetchPaperEntryReport(date: string, signal?: AbortSignal) {
-  return request<PaperEntryReport>(`/api/paper/entry-decisions?date=${encodeURIComponent(date)}`, signal, 'no-store')
+export function fetchPaperEntryReport(date: string, signal?: AbortSignal, provider: PaperProvider = 'kis') {
+  return request<PaperEntryReport>(`${paperPath(provider)}/entry-decisions?date=${encodeURIComponent(date)}`, signal, 'no-store')
 }
 
-export function fetchPaperStatus(signal?: AbortSignal) {
-  return request<PaperStatus>('/api/paper/status', signal, 'no-store')
+export function fetchPaperStatus(signal?: AbortSignal, provider: PaperProvider = 'kis') {
+  return request<PaperStatus>(paperPath(provider) + '/status', signal, 'no-store')
 }
 
-export function paperStatusSocketUrl() {
-  const url = new URL(apiUrl('/api/paper/stream'), window.location.href)
+export function paperStatusSocketUrl(provider: PaperProvider = 'kis') {
+  const url = new URL(apiUrl(paperPath(provider) + '/stream'), window.location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   return url.toString()
 }
@@ -182,6 +225,10 @@ export function fetchMultipleChartsContracts(
     yearFrom?: string | null
     yearTo?: string | null
     limit?: number
+    tradeDays?: MultipleTradeDays
+    expiryDate?: string
+    expiryFrom?: string
+    expiryTo?: string
   },
   signal?: AbortSignal,
 ): Promise<MultipleChartsContractsResponse> {
@@ -203,6 +250,10 @@ export function fetchMultipleChartsContracts(
   if (params.yearFrom) query.set('yearFrom', params.yearFrom)
   if (params.yearTo) query.set('yearTo', params.yearTo)
   if (params.limit) query.set('limit', String(params.limit))
+  if (params.tradeDays) query.set('tradeDays', params.tradeDays)
+  if (params.expiryDate) query.set('expiryDate', params.expiryDate)
+  if (params.expiryFrom) query.set('expiryFrom', params.expiryFrom)
+  if (params.expiryTo) query.set('expiryTo', params.expiryTo)
   return request<MultipleChartsContractsResponse>(
     `/api/multiple-charts/contracts?${query}`,
     signal,
@@ -365,7 +416,8 @@ export async function downloadStrategyExcel(strategies: string[], start?: string
   const url = URL.createObjectURL(await response.blob())
   const link = document.createElement('a')
   link.href = url
-  link.download = `${MAIN_STRATEGY_NAME}_${year && year !== 'ALL' ? year : '선택기간'}.xlsx`
+  const names = [...new Set(strategies.map(strategyNameOf))]
+  link.download = `${names.length === 1 ? names[0] : '하프컷 리버스_비교'}_${year && year !== 'ALL' ? year : '선택기간'}.xlsx`
   document.body.appendChild(link); link.click(); link.remove()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
