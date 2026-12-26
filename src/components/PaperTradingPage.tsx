@@ -35,14 +35,35 @@ function PaperLiveChecks({ market }: { market: NonNullable<PaperStatus['marketDa
 
 const hhmm = (minute: number) => `${String(Math.floor(minute / 100)).padStart(2, '0')}:${String(minute % 100).padStart(2, '0')}`
 
-// base3's reversal leg: armed by the first base2 fill, watches the opposite side's MA120 crosses with its own 500만원.
+// base3's reversal leg: armed by the first base3 initial fill, watches the opposite side's MA120 crosses with its own 500만원.
 function ReversalLine({ reversal }: { reversal: NonNullable<PaperStatus['reversal']> }) {
   if (!reversal.active) return <p className="research-method-note">전환매수: {reversal.detail}</p>
   const first = reversal.first ? `첫 신호 ${reversal.first.code} ${hhmm(reversal.first.minute)} · 후보 ${reversal.anchors}종목` : '첫 MA120 돌파 대기'
-  return <p className="research-method-note">전환매수: base2 첫 체결 {reversal.trigger} {hhmm(reversal.start ?? 0)} → 반대편 {reversal.side} 감시 {reversal.watch}종목(구독 {reversal.subscribed} · 보충 중 {reversal.refilling}) · {first} · 사용 {Math.round(reversal.budgetUsed ?? 0).toLocaleString('ko-KR')}원 / 5,000,000원</p>
+  return <p className="research-method-note">전환매수: base3 최초 매수 첫 체결 {reversal.trigger} {hhmm(reversal.start ?? 0)} → 반대편 {reversal.side} 감시 {reversal.watch}종목(구독 {reversal.subscribed} · 보충 중 {reversal.refilling}) · {first} · 사용 {Math.round(reversal.budgetUsed ?? 0).toLocaleString('ko-KR')}원 / 5,000,000원</p>
 }
 
-// The paper strategy (base S1-v0.x / base2 S1-v1.x / base3 S1-v2.5 / DB only: S1-CMP, all three side by side) is the server's;
+const SWITCH_OUTCOMES: Record<string, string> = { DONE: '두 번 매수 끝', MISSED: '늦게 확인 · 안 삼', EXIT_FIRST: '청산 신호가 먼저 · 끝' }
+
+// S1-CMP base4: 500만원 in 15 tranches; a held code's ladder stage, and the day's one switch (half, then the rest).
+function Base4Line({ base4 }: { base4: NonNullable<PaperStatus['base4']> }) {
+  const stages = Object.entries(base4.stages).map(([code, stage]) => `${code} ${stage >= 15 ? '분할 끝' : `${stage}단계`}`)
+  const sw = base4.switch
+  const switchText = sw ? `전환 ${sw.owner} ${hhmm(sw.lock)}(${[sw.stochastic && '스토캐스틱', sw.macd && 'MACD'].filter(Boolean).join('·')}) · `
+    + `${sw.attempts.map((item) => `${item.attempt}차 ${item.quantity}계약`).join(' · ') || '추가매수 대기'}${sw.outcome ? ` · ${SWITCH_OUTCOMES[sw.outcome] ?? sw.outcome}` : ''}` : '전환 신호 없음'
+  return <p className="research-method-note">base4 분할매수: {stages.length ? stages.join(' · ') : '보유 종목 없음'} · {switchText} · 사용 {Math.round(base4.budgetUsed).toLocaleString('ko-KR')}원 / {Math.round(base4.budget).toLocaleString('ko-KR')}원 (첫 몫 남음 {Math.round(base4.firstTrancheLeft).toLocaleString('ko-KR')}원)</p>
+}
+
+const RECROSS_OUTCOMES: Record<string, string> = {
+  ORDERED: '주문', MISSED: '지난 봉 · 안 삼', EXIT_FIRST: '같은 봉 청산 신호 · 취소', NO_NEXT_BAR: '15:19 신호 · 취소', LOW_VOLUME: '거래량 부족 · 취소', BUDGET: '예산 부족',
+}
+
+// base3's same-code re-cross add: a held initial code closing back above P0/2 after a close at or below it, own 120만원.
+function RecrossLine({ recross }: { recross: NonNullable<PaperStatus['recross']> }) {
+  const decided = recross.decided.map((item) => `${item.code} ${hhmm(item.minute)} ${RECROSS_OUTCOMES[item.outcome] ?? item.outcome}${item.quantity ? ` ${item.quantity}계약` : ''}`)
+  return <p className="research-method-note">재돌파 추가매수: {decided.length ? decided.join(' · ') : '오늘 신호 없음'} · 사용 {Math.round(recross.budgetUsed).toLocaleString('ko-KR')}원 / {Math.round(recross.budget).toLocaleString('ko-KR')}원</p>
+}
+
+// The paper strategy (base S1-v0.x / base2 S1-v1.x / base3 S1-v2.5 / DB only: S1-CMP, base·base2·base3·base4 side by side) is the server's;
 // it changes only 08:50 before or after 15:30 with nothing held.
 function PaperStrategyChooser({ status, provider }: { status: PaperStatus; provider: PaperProvider }) {
   const choice = status.strategyChoice
@@ -53,7 +74,7 @@ function PaperStrategyChooser({ status, provider }: { status: PaperStatus; provi
   async function change(version: string) {
     if (version === status.strategy) return
     const next = choice!.versions.find((item) => item.version === version)
-    const detail = version === COMPARE_VERSION ? 'base·base2·base3를 전략별 하루 500만원, 총 1,500만원 한도로 함께 매매' : `${next?.name} · ${next?.multiple}배`
+    const detail = version === COMPARE_VERSION ? 'base 500만원·base2 500만원·base3 1,000만원(최초 380 + 재돌파 120 + 전환 500)·base4 500만원(15몫 분할, 전환매수는 base3와 공유), 총 2,500만원 한도로 함께 매매' : `${next?.name} · ${next?.multiple}배`
     if (!next || !window.confirm(`모의 전략을 ${status.strategy} → ${version}(${detail})로 바꿉니다. 다음 매매부터 적용됩니다.`)) return
     setBusy(true); setMessage('')
     try { await selectPaperStrategy(provider, version); setMessage(`${version}로 바꿨습니다.`) }
@@ -62,9 +83,11 @@ function PaperStrategyChooser({ status, provider }: { status: PaperStatus; provi
   }
   return <section className="research-panel"><div className="research-panel-heading"><div><h2>모의 전략 선택</h2><p>{status.exitRule}</p></div><span>{choice.canChange ? '변경 가능' : '변경 잠김'}</span></div>
     <div className="research-toolbar"><label>전략<select aria-label="모의 전략 선택" value={status.strategy} disabled={!choice.canChange || busy} onChange={(event) => void change(event.target.value)}>
-      {bases.map(([base, name]) => <optgroup key={base} label={name}>{choice.versions.filter((item) => item.base === base).map((item) => <option key={item.version} value={item.version}>{item.version === COMPARE_VERSION ? `base·base2·base3 동시 · 전략별 500만원 · ${item.version}` : `${item.multiple}배 청산 · ${item.version}`}</option>)}</optgroup>)}
+      {bases.map(([base, name]) => <optgroup key={base} label={name}>{choice.versions.filter((item) => item.base === base).map((item) => <option key={item.version} value={item.version}>{item.version === COMPARE_VERSION ? `base·base2·base3·base4 동시 · 총 2,500만원 · ${item.version}` : `${item.multiple}배 청산 · ${item.version}`}</option>)}</optgroup>)}
     </select></label>{!choice.canChange && choice.refusal && <span className="research-toolbar-caption">{choice.refusal}</span>}</div>
+    {status.recross && <RecrossLine recross={status.recross} />}
     {status.reversal && <ReversalLine reversal={status.reversal} />}
+    {status.base4 && <Base4Line base4={status.base4} />}
     {message && <p className="research-method-note" role="status">{message}</p>}
   </section>
 }

@@ -294,6 +294,9 @@ function stopPolicyLabel(trade: StrategyTrade) {
       ? `가격 손절선 ${priceLabel(trade.stopPrice)} · 종목 평균가 ≥ P0, P0×9.91%를 0.01 단위로 내림`
       : '가격 손절 없음 · 종목 평균가 < P0'
   }
+  if (trade.stopPolicy === 'REV_DAY_LOW' && trade.stopPrice != null) {
+    return `가격 손절선 ${priceLabel(trade.stopPrice)} · 전환매수 MA120 돌파봉 확정까지 관측한 당일 저가`
+  }
   if (trade.stopPolicy === 'NO_PRICE_STOP') return '가격 손절 없음 · 실제 매수가 < P0'
   if (trade.stopPolicy === 'P0_0991_FLOOR' && trade.stopPrice != null) {
     return `가격 손절선 ${priceLabel(trade.stopPrice)} · 실제 매수가 ≥ P0, P0×9.91%를 0.01 단위로 내림`
@@ -306,6 +309,24 @@ function tradeReasonDetail(strategy: string, record: StrategyTradeRecord, trade:
     ? buyLogicDetail(strategy, record.callPut, trade.reason, record)
     : reasonDetail(trade.reason)
   if (!trade.stopPolicy) return detail
+  if (strategy === 'S1-v3.5') {
+    // base4: every basic-leg buy of a code (first share, ladder, switch) shares one average; the reversal leg is base3's.
+    if (trade.stopPolicy === 'REV_DAY_LOW') {
+      return detail + ' ' + stopPolicyLabel(trade) + '. 전환매수 몫은 base3와 같은 주문이며 자기 평균가 5배 익절·당일 저가 손절로 따로 청산.'
+    }
+    const buy = trade.side === 'BUY' ? BASE4_BUY[trade.reason] ?? detail : trade.reason === 'LAST_TRADE_CLOSE'
+      ? '그날 마지막 실제 봉까지 남아, 패키지 규칙대로 그 봉 종가에 청산한 것으로 계산. 실제로는 사는 쪽이 없어 0원 결제될 수 있음.' : detail
+    return buy + ' ' + stopPolicyLabel(trade) + '. 첫 몫·분할매수·전환 추가매수를 합친 종목 평균가로 함께 청산하며 같은 봉에서는 손절 우선. 거래량 한도 없이 체결한 것으로 계산.'
+  }
+  if (strategy === 'S1-v2.5') {
+    // base3: the initial lots and their same-code re-cross add share one average; the reversal leg has its own exits.
+    const stale = trade.side === 'SELL' && trade.reason === 'LAST_TRADE_CLOSE'
+      ? ' 이 종목은 15:19까지 거래가 끊겨, 패키지 규칙대로 마지막 관측 종가(0.01)에 청산한 것으로 계산. 실제로는 사는 쪽이 없어 0원 결제될 수 있음.' : ''
+    const group = trade.stopPolicy === 'REV_DAY_LOW'
+      ? '전환매수 몫은 자기 평균가 5배 익절·당일 저가 손절로 따로 청산.'
+      : '최초 매수분과 같은 종목 재돌파 추가분을 합친 평균가로 함께 청산하며 같은 봉에서는 손절 우선.'
+    return detail + stale + ' ' + stopPolicyLabel(trade) + '. ' + group
+  }
   if (/^S1-v1\.[2345]$/.test(strategy)) {
     // base2: one stop/target for the whole code, judged on its average fill price.
     return detail + ' ' + stopPolicyLabel(trade) + '. 같은 종목 청산은 먼저 산 lot부터 나눠 표시하며 같은 봉에서는 손절 우선.'
@@ -320,6 +341,13 @@ function tradeReasonDetail(strategy: string, record: StrategyTradeRecord, trade:
   return detail + ' ' + stopPolicyLabel(trade) + '. ' + (trade.side === 'BUY'
     ? '시가+1틱이 해당 분봉 고가를 넘으면 건너뜀. 매수 수수료를 포함하여 하루 공유 예산 500만원 이내. '
     : '') + '청산은 매수 다음 분봉부터 검사하며 같은 봉에서는 손절 우선.'
+}
+
+// base4 (S1-v3.5) basic-leg buys, backend/docs/S1_v3_base4.md.
+const BASE4_BUY: Record<string, string> = {
+  STANDARD_ENTRY: '매수 로직 — base4 첫 몫. base2 진입 신호봉(거래량 10 미만 포함) 다음 실제 분봉 시가에 첫 몫 19만원으로 살 수 있는 만큼(거래량 한도 없음, 11:00까지).',
+  LADDER_ENTRY: '매수 로직 — base4 하락 분할매수. 보유 중 종가가 첫 매수가×(1−0.07×k) 이하가 되면 다음 실제 분봉 시가에 k번째 몫(k=1~14)을 삼. 몫마다 금액이 정해져 있고 한 몫으로 1계약도 못 사면 그 종목의 분할매수가 끝남.',
+  SWITCH_ENTRY: '매수 로직 — base4 전환 추가매수(하루 한 번). 보유 종목 종가가 직전 종가와 평균가를 함께 넘고 그 봉에 전환 신호(MACD·스토캐스틱 골든크로스)가 있어, 다음 두 봉 시가에 남은 예산의 절반과 나머지를 삼. 이후 그날 최초 매수·분할매수 없음.',
 }
 
 // Use the exact recorded main-strategy signal.
@@ -359,6 +387,18 @@ function reasonShort(reason: string): string {
   switch (reason) {
     case 'STANDARD_ENTRY':
       return '표준 후보 진입'
+    case 'RECROSS_ENTRY':
+      return '재돌파 추가매수'
+    case 'LADDER_ENTRY':
+      return '하락 분할매수'
+    case 'SWITCH_ENTRY':
+      return '전환 추가매수'
+    case 'REVERSAL_ENTRY':
+      return '전환매수 진입'
+    case 'REV_TARGET_5X':
+      return '전환매수 5배 익절'
+    case 'REV_STOP_DAY_LOW':
+      return '전환매수 당일저가 손절'
     case 'AVG_STOP_P0_0991':
       return '평균가 손절(P0×9.91%)'
     case 'TIME_1519':
@@ -409,8 +449,23 @@ function reasonDetail(reason: string): string {
     case 'STANDARD_ENTRY':
       return (
         '매수 로직 — 표준 base 후보(P0·고정 짝·짝의 반토막·판단 종가<P0 또는 갭보정 MA120 돌파)의 신호봉 다음 실제 분봉 시가에 매수. ' +
-        '수량은 신호봉 거래량÷10과 남은 예산÷(시가×250,000+500) 중 작은 값. 매수 수수료 포함 하루 500만원, 매도대금 재사용 없음.'
+        '수량은 신호봉 거래량÷10과 남은 예산÷(시가×250,000+500) 중 작은 값. 매수 수수료 포함 하루 예산(base2 500만원 · base3 최초 매수 380만원), 매도대금 재사용 없음.'
       )
+    case 'RECROSS_ENTRY':
+      return (
+        '매수 로직 — base3 같은 종목 재돌파 추가매수. 최초 매수분을 보유한 종목의 종가가 P0의 절반 이하로 내려간 뒤 처음 다시 P0의 절반을 넘으면 ' +
+        '다음 실제 분봉 시가에 추가 매수(종목당 하루 1회). 수량은 신호봉 거래량÷10에서 같은 봉 최초 매수 수량을 뺀 값과 남은 추가매수 예산 120만원 중 작은 값. ' +
+        '신호봉에 청산 신호가 있거나 거래량 10 미만, 15:19 신호면 취소.'
+      )
+    case 'REVERSAL_ENTRY':
+      return (
+        '매수 로직 — base3 독립 전환매수. 그날 최초 매수 첫 체결의 반대편에서 MA120 상향돌파 종가가 0.40~1.20인 종목을 다음 실제 분봉 시가에 봉당 최대 3계약씩 15:19 전까지 매수. ' +
+        '하루 예산 500만원을 최초 매수·재돌파 추가매수와 따로 씀.'
+      )
+    case 'REV_TARGET_5X':
+      return '익절: 전환매수 몫의 평균 체결가×5를 확정봉 고가가 넘어 다음 실제 분봉 시가에 전량 청산'
+    case 'REV_STOP_DAY_LOW':
+      return '손절: 확정봉 저가가 MA120 돌파봉 확정까지 관측한 당일 저가에 닿아 다음 실제 분봉 시가에 전량 청산'
     case 'AVG_STOP_P0_0991':
       return '손절: 종목 평균 체결가가 P0 이상이고 확정봉 저가가 floor(P0×9.91%) 0.01 단위 손절선에 닿아 다음 실제 분봉 시가에 종목 전량 청산'
     case 'TIME_1519':

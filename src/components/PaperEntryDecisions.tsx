@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { fetchPaperEntryReport, type PaperEntryReport, type PaperProvider, type PaperStatus } from '../api'
-import { COMPARE_VERSION, STRATEGY_FILTERS, VERSION_LEGS, inFilter, legLabel } from '../paperLegs'
+import { COMPARE_VERSION, STRATEGY_FILTERS, VERSION_STRATEGIES, versionInFilter } from '../paperLegs'
 
 const dayLabel = (day: string) => `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6, 8)}`
 const CATEGORIES: Record<string, string> = { waiting: '대기', excluded: '매수 제외', submitted: '주문 접수', unfilled: '미체결', rejected: '거절', unknown: '확인 필요', filled: '체결' }
@@ -15,10 +15,11 @@ export function PaperEntryDecisions({ status, provider = 'kis' }: { status: Pape
   const report = saved?.date === date ? saved : status.entryDiagnostics?.date === date ? status.entryDiagnostics : null
   const dates = [...new Set([status.tradingDate, ...(status.entryDiagnostics?.availableDates ?? []), ...(saved?.availableDates ?? [])].filter((value): value is string => Boolean(value)))].sort().reverse()
   const current = status.entryDiagnostics?.currentReasons ?? []
-  // S1-CMP: a record's version names its leg; the worker-wide checks (S1-CMP) show under every filter.
+  // S1-CMP: a record's version names its strategy (base3's initial, re-cross and reversal legs all log S1-v2.5);
+  // the worker-wide checks (S1-CMP) show under every filter.
   const compare = Boolean(status.comparison)
-  const records = report ? report.records.filter((item) => !compare || inFilter(filter, VERSION_LEGS[item.strategy])) : []
-  const strategyLabel = (version: string) => !compare ? version : version === COMPARE_VERSION ? '전체 공통' : VERSION_LEGS[version] ? `${legLabel(VERSION_LEGS[version])} · ${version}` : version
+  const records = report ? report.records.filter((item) => !compare || versionInFilter(filter, item.strategy, item.reason)) : []
+  const strategyLabel = (version: string) => !compare ? version : version === COMPARE_VERSION ? '전체 공통' : VERSION_STRATEGIES[version] ? `${VERSION_STRATEGIES[version]} · ${version}` : version
 
   useEffect(() => {
     if (!date) return

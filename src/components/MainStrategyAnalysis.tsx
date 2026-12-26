@@ -16,6 +16,8 @@ export function MainStrategyAnalysis() {
   const variant = variantOf(version)
   const multiple = variant?.multiple ?? 2
   const base2 = variant?.base === 'base2'
+  const base3 = variant?.base === 'base3'
+  const base4 = variant?.base === 'base4'
   const [catalog, setCatalog] = useState<StrategyVersionCatalogResponse | null>(null)
   const [detail, setDetail] = useState<StrategyVersionDetailResponse | null>(null)
   const [logic, setLogic] = useState<StrategyLogicResponse | null>(null)
@@ -88,7 +90,7 @@ export function MainStrategyAnalysis() {
 
   return <div className="research-page">
     <header className="research-page-heading"><div><p className="research-kicker">STRATEGY ANALYSIS</p><h1>전략별 분석</h1><p>매매 규칙부터 일별 손익과 실제 체결까지 한곳에서 확인하세요.</p></div><StrategyExportButton strategies={[version]} year={year} start={applied.start} end={applied.end} /></header>
-    <section className="research-strategy-heading"><div><span className="research-code">{version}</span><span className="research-status">현재 선택</span><h2>{variant?.name}</h2><p>{base2 ? <>반대 짝의 반토막 신호 → P0·갭보정 MA120 확인 → 종목 평균 체결가의 {multiple}배·평균가 손절을 확정봉으로 판단해 다음 봉 시가에 전량 청산</> : <>반대 짝의 반토막 신호 → P0·갭보정 MA120 확인 → 실제 매수가의 {multiple}배에 전량 청산</>}</p></div><div className="research-strategy-facts"><span>일일 예산 <b>500만원</b></span><span>청산 목표 <b>{multiple}배</b></span></div></section>
+    <section className="research-strategy-heading"><div><span className="research-code">{version}</span><span className="research-status">현재 선택</span><h2>{variant?.name}</h2><p>{base4 ? <>base2 진입 신호에서 첫 몫 19만원을 사고, 보유 중 첫 매수가보다 7%씩 내려갈 때마다 다음 몫(모두 15몫·500만원)을 더 사며, 하루 한 번 회복 신호에 남은 예산을 그 종목에 넣습니다. 종목 평균가의 {multiple}배·평균가 손절로 청산하고, 전환매수 500만원은 base3와 같은 주문입니다</> : base3 ? <>최초 매수(base2 규칙) 380만원 + 최초분 보유 중 P0 절반가 재돌파 추가매수 120만원을 합친 평균가의 {multiple}배·평균가 손절로 청산하고, 반대편 MA120 돌파 전환매수 500만원은 따로 {multiple}배 익절·당일 저가 손절</> : base2 ? <>반대 짝의 반토막 신호 → P0·갭보정 MA120 확인 → 종목 평균 체결가의 {multiple}배·평균가 손절을 확정봉으로 판단해 다음 봉 시가에 전량 청산</> : <>반대 짝의 반토막 신호 → P0·갭보정 MA120 확인 → 실제 매수가의 {multiple}배에 전량 청산</>}</p></div><div className="research-strategy-facts"><span>일일 예산 <b>{base3 || base4 ? '1,000만원' : '500만원'}</b></span><span>청산 목표 <b>{multiple}배</b></span></div></section>
     <form className="research-toolbar" onSubmit={(event) => { event.preventDefault(); if (start && end && start > end) { setError('시작일이 종료일보다 늦습니다.'); return } setApplied({ start, end }) }}>
       <label>전략<select id="strategy-version-select" value={version} aria-label="전략 선택" disabled={!catalog} onChange={(event) => { window.location.hash = `strategy-analysis?strategy=${event.target.value}` }}>
         {STRATEGY_BASES.map((base) => <optgroup key={base.id} label={base.name}>{base.variants.map((item) => <option key={item.version} value={item.version}>{item.label} · {item.version}</option>)}</optgroup>)}
@@ -107,7 +109,7 @@ export function MainStrategyAnalysis() {
         <article><small>거래일 승률</small><strong>{summary.winRatePct.toFixed(1)}<em>%</em></strong><span>수익 {summary.profitableDays}일 / 손실 {summary.losingDays}일</span></article>
         <article><small>평균 손익 · 거래일</small><strong className={summary.averageTradeDayPnl >= 0 ? 'pnl-positive' : 'pnl-negative'}>{money(summary.averageTradeDayPnl)}</strong><span>{summary.tradeDays}개 거래일 기준</span></article>
       </section>
-      <p className="research-method-note">선택 기간의 순손익을 0원부터 누적합니다. 백테스트는 매일 500만원의 매수 예산을 적용합니다.</p>
+      <p className="research-method-note">선택 기간의 순손익을 0원부터 누적합니다. 백테스트는 매일 {base4 ? '1,000만원(기본 매수 500만원 + 전환매수 500만원)' : base3 ? '1,000만원(최초 380만원 + 재돌파 120만원 + 전환매수 500만원)' : '500만원'}의 매수 예산을 적용합니다.</p>
       {availability && <details className="research-availability"><summary>데이터 범위: 후보 {availability.candidateDays}일 · 평가 {availability.computedDays}일 · 제외 {availability.excludedDays}일</summary><p>확인된 기존 만기표를 사용합니다. 자료 부족으로 제외한 날은 무거래일이나 손익 0원으로 처리하지 않았습니다.</p><ul>{availability.excluded.map((row) => <li key={row.date}>{date(row.date)} · {row.reason === 'missing_prior_for_ma' ? '직전 거래일 동일 종목의 MA120 자료 부족' : row.reason}</li>)}</ul></details>}
       <nav className="research-tabs" aria-label="분석 내용">{[['performance', '성과·일별 손익'], ['trades', '실제 매수·매도 차트'], ['logic', '매매 로직']].map(([key, label]) => <button type="button" aria-pressed={tab === key} className={tab === key ? 'active' : ''} key={key} onClick={() => setTab(key)}>{label}</button>)}</nav>
       {tab === 'performance' && <>

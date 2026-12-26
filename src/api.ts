@@ -28,31 +28,51 @@ export interface PaperStrategyChoice {
   versions: { version: string; base: string; name: string; multiple: number }[]
 }
 
-/** base3 (S1-v2.5): the independent reversal leg, armed by the day's first base2 fill; null for other strategies. */
+/** base3 (S1-v2.5): the independent reversal leg, armed by the day's first base3 initial fill; null for other strategies. */
 export interface PaperReversalStatus {
   active: boolean; detail?: string; side?: 'CALL' | 'PUT'; start?: number; trigger?: string
   first?: { minute: number; code: string } | null; anchors?: number; watch?: number; subscribed?: number
   refilling?: number; budgetUsed?: number | null
 }
 
-/** One strategy (base, base2, base3 = base2 + reversal) or leg in S1-CMP; realized results only, from `since` on. */
+/** base3 (S1-v2.5): today's same-code P0/2 re-cross adds (120만원) and each code's decision; null for other strategies. */
+export interface PaperRecrossStatus {
+  budget: number; budgetUsed: number
+  decided: { code: string; minute: number; down: number; close: string; previous: string; volume: number; p0: string
+    outcome: 'ORDERED' | 'MISSED' | 'EXIT_FIRST' | 'NO_NEXT_BAR' | 'LOW_VOLUME' | 'BUDGET' | string; quantity?: number; price?: string }[]
+}
+
+export type PaperLegKey = 'base' | 'base2' | 'initial' | 'recross' | 'reversal' | 'ladder'
+/** One strategy (base, base2, base3 = initial + recross + reversal, base4 = ladder + the shared reversal) or leg in S1-CMP;
+ * realized results only, from `since` on. */
 export interface PaperComparisonRow {
-  key: 'base' | 'base2' | 'base3' | 'reversal'; name: string; parts: string[]; versions: string[]
+  key: 'base' | 'base2' | 'base3' | 'base4' | PaperLegKey; name: string; parts: string[]; versions: string[]
   budget: number; budgetUsedToday: number; openQuantity: number; todayPnl: number; totalPnl: number
   buyQuantity: number; tradeDays: number; winDays: number; lossDays: number
 }
-/** S1-CMP (DB): base, base2 and base3's reversal leg traded side by side in one account, 500만원 each. */
+/** S1-CMP (DB): base 500만원, base2 500만원, base3 1,000만원 (380 + 120 + 500) and base4 (500만원 + base3's reversal leg)
+ * traded side by side in one account: 2,500만원 a day. */
 export interface PaperComparison {
   since: string | null; date: string; budgetTotal: number
   strategies: PaperComparisonRow[]; legs: PaperComparisonRow[]
-  daily: { date: string; base: number; base2: number; reversal: number; base3: number; traded: Record<'base' | 'base2' | 'reversal', boolean> }[]
+  daily: ({ date: string; base3: number; base4: number; traded: Record<PaperLegKey, boolean> } & Record<PaperLegKey, number>)[]
+}
+
+/** S1-CMP base4 (S1-v3.5): today's 15 tranches, each code's ladder stage and the day's switch. */
+export interface PaperBase4Status {
+  budget: number; budgetUsed: number; firstTrancheLeft: number; stages: Record<string, number>
+  switch: { lock: number; owner: string; stochastic: boolean; macd: boolean; close: string; average: string; remaining: string
+    outcome: 'DONE' | 'MISSED' | 'EXIT_FIRST' | null | string
+    attempts: { attempt: number; minute: number; quantity: number; price: string }[] } | null
 }
 
 export interface PaperStatus {
   mode: 'paper'; status: string; reason: string; strategy: string; targetMultiple: number
   strategyBase?: string; strategyName?: string; exitRule?: string; strategyChoice?: PaperStrategyChoice
   reversal?: PaperReversalStatus | null
+  recross?: PaperRecrossStatus | null
   comparison?: PaperComparison | null
+  base4?: PaperBase4Status | null
   authenticated: boolean; websocket: string; lastTickAt: string | null
   lastStreamError?: string | null; orderConnectionVerified?: boolean | null
   progress: { current: number; total: number }; autoStart: boolean
@@ -90,11 +110,23 @@ export interface PaperTradeRecord {
   price: number; gross: number; fee: number; cashflow: number; realizedPnl: number | null; confirmedAt: string | null
   source: string; strategy: string; reason: string
   /** Leg of the trade (a sell or settlement takes its buy's); null for test orders. */
-  leg?: 'base' | 'base2' | 'reversal' | null
+  leg?: PaperLegKey | null
+  /** Strategy of the leg (base3 = initial + recross + reversal); null for test orders. */
+  family?: PaperFamily | null
+  weekday?: string; expiryKind?: string; reasonCode?: string
+  /** The rule the trade followed, and the numbers it was judged on (docs/모의투자_거래원칙_기록.md). */
+  principle?: string; evidence?: string
+  /** recorded: saved with the order (from 2026-12-24); reconstructed: rebuilt from the ledger for older trades. */
+  basisSource?: 'recorded' | 'reconstructed' | ''
 }
+export type PaperFamily = 'base' | 'base2' | 'base3' | 'base4'
 export interface PaperTradeReport {
   date: string; availableDates: string[]; records: PaperTradeRecord[]; readError?: string; timeBasis: string
   summary: { buyQuantity: number; sellQuantity: number; buyAmount: number; sellAmount: number; fees: number; realizedPnl: number }
+  /** Strategies with at least one confirmed buy in this account's ledger: one Excel file each. */
+  exportStrategies?: PaperFamily[]
+  /** Downloads open once the day's trading is over (expiry day: after the 15:40 settlement, nothing held or working). */
+  export?: { ready: boolean; readyAfter: string | null; reason: string | null }
 }
 /** base (S1-v0.x), base2 (S1-v1.x), base3 (S1-v2.5) or, for DB, S1-CMP; the server refuses 08:50~15:30 and while anything is held or working. */
 export async function selectPaperStrategy(provider: PaperProvider, version: string) {
@@ -102,6 +134,21 @@ export async function selectPaperStrategy(provider: PaperProvider, version: stri
   const body = await response.json().catch(() => ({})) as { detail?: string; strategy?: string }
   if (!response.ok) throw new Error(body.detail ?? `전략 변경 실패 (${response.status})`)
   return body
+}
+
+/** Every confirmed fill of one strategy in this account, with its trading rule and basis, as an Excel file. */
+export async function downloadPaperTradesExcel(provider: PaperProvider, family: PaperFamily) {
+  const response = await fetch(apiUrl(`${paperPath(provider)}/trades/export?strategy=${family}`), { cache: 'no-store' })
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({})) as { detail?: string }
+    throw new Error(response.status === 404 ? '엑셀 다운로드를 적용하려면 백엔드를 재시작해 주세요.' : body.detail ?? `엑셀 생성 실패 (${response.status})`)
+  }
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${provider === 'db' ? 'DB증권' : '한국투자증권'}_모의투자_하프컷 리버스_${family}_거래내역.xlsx`
+  document.body.appendChild(link); link.click(); link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export function fetchPaperTrades(date: string, signal?: AbortSignal, provider: PaperProvider = 'kis') {

@@ -157,7 +157,17 @@
 .paper-entry-decisions > .research-panel-heading { flex-wrap:wrap; }
 .paper-trades > .research-panel-heading { flex-wrap:wrap; }
 .paper-trade-table small { display:block; color:#8595a4; font-size:10px; margin-top:5px; }
-.paper-trade-table td:last-child { min-width:150px; white-space:normal; }
+.paper-trade-table td:last-child { min-width:160px; max-width:420px; white-space:normal; line-height:1.6; }
+.paper-trade-table td:last-child small { overflow-wrap:anywhere; line-height:1.6; }
+.paper-trade-principle summary { cursor:pointer; color:#4f6982; font-size:10px; margin-top:5px; }
+.paper-trade-principle p { margin:4px 0 0; color:#718496; font-size:10px; line-height:1.6; }
+.paper-trade-export { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 12px; font-size:11px; color:#718496; }
+.paper-trade-export > span:first-child { flex-basis:100%; }
+.paper-trade-export > [role=alert] { color:#b44747; }
+.paper-trade-export b { font-weight:600; }
+.paper-trade-export b.ready { color:#2f7a52; }
+.paper-trade-export b.waiting { color:#946c30; }
+.paper-trade-export .research-button:disabled { cursor:not-allowed; }
 .paper-current-reasons h3 { font-size:13px; margin:0 0 12px; color:#35516a; }
 .paper-current-reasons ul { list-style:none; padding:0; margin:0; display:grid; gap:12px; }
 .paper-current-reasons strong,.paper-current-reasons span { display:block; font-size:12px; line-height:1.7; }
@@ -173,11 +183,12 @@
 .paper-decision-tag.filled { background:#fff0ee; color:#ac5353; }
 .paper-decision-tag.rejected,.paper-decision-tag.unknown { background:#fff2df; color:#946c30; }
 .paper-readiness + .research-method-note { overflow-wrap:anywhere; }
-/* S1-CMP: 3전략 실전 비교 (PaperStrategyComparison) */
-.paper-comparison-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+/* S1-CMP: 4전략 실전 비교 (PaperStrategyComparison) */
+.paper-comparison-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }
 .paper-comparison-card { display:grid; gap:8px; align-content:start; padding:18px; border:1px solid #dce6ee; border-top:3px solid #6f8aa3; border-radius:6px; background:#f8fafc; min-width:0; }
 .paper-comparison-card.base2 { border-top-color:#2f6a96; }
 .paper-comparison-card.base3 { border-top-color:#1f4f74; background:#f3f7fb; }
+.paper-comparison-card.base4 { border-top-color:#5a6f2f; background:#f6f8f1; }
 .paper-comparison-card header h3 { margin:6px 0 0; font-size:14px; color:#203f59; }
 .paper-comparison-card > strong { font-size:clamp(19px,2vw,26px); font-weight:650; letter-spacing:-.6px; color:#244561; white-space:nowrap; }
 .paper-comparison-card > small { color:#7c8c9a; font-size:11px; }
@@ -196,6 +207,8 @@
 .paper-leg-tag { display:inline-block; margin-top:5px; padding:1px 6px; border-radius:3px; font-size:10px; background:#edf2f7; color:#4f6982; }
 .paper-leg-tag.base2 { background:#e6eff7; color:#2f6a96; }
 .paper-leg-tag.reversal { background:#fff2df; color:#946c30; }
+.paper-leg-tag.ladder { background:#eef3e4; color:#5a6f2f; }
+@media (max-width:1200px) { .paper-comparison-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:900px) { .paper-comparison-grid { grid-template-columns:1fr; } }
 .workspace-megamenu { max-height:calc(100vh - 88px); overflow:auto; }
 @media(max-width:560px) {

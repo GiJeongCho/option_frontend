@@ -52,7 +52,7 @@ export function StrategyComparePage() {
     return () => controller.abort()
   }, [selected, year])
   const ordered = useMemo(() => [...(catalog?.strategies ?? [])].sort((a, b) => sort === 'return' ? b.summary.totalReturnPct - a.summary.totalReturnPct : sort === 'winRate' ? b.summary.winRatePct - a.summary.winRatePct : b.version.localeCompare(a.version, undefined, { numeric: true })), [catalog, sort])
-  // Strategies are shown per base (하프컷 리버스_base, _base2); anything else falls into its own group.
+  // Strategies are shown per base (하프컷 리버스_base, _base2, _base3, _base4); anything else falls into its own group.
   const groups = useMemo(() => {
     const known = STRATEGY_BASES.map((base) => ({ id: base.id, name: base.name, summary: base.summary,
       items: ordered.filter((item) => (item.metadata.base ?? 'base') === base.id) }))

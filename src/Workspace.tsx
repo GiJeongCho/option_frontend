@@ -3,20 +3,21 @@ import './dashboard.css'
 import './workspace.css'
 import { STRATEGY_BASES, mainVersionFromHash, strategyNameOf, variantOf } from './strategyVersions'
 const MultipleChartsPage = lazy(() => import('./components/MultipleChartsPage').then((module) => ({ default: module.MultipleChartsPage })))
+const SelectedChartsPage = lazy(() => import('./components/SelectedChartsPage').then((module) => ({ default: module.SelectedChartsPage })))
 const StrategyVersionPage = lazy(() => import('./components/StrategyVersionPage').then((module) => ({ default: module.StrategyVersionPage })))
 const StrategyComparePage = lazy(() => import('./components/StrategyComparePage').then((module) => ({ default: module.StrategyComparePage })))
 
 const PaperTradingPage = lazy(() => import('./components/PaperTradingPage').then((module) => ({ default: module.PaperTradingPage })))
 
-type Page = 'paper-trading' | 'paper-trading-db' | 'home' | 'strategy-analysis' | 'strategy-comparison' | 'multiple-week-charts'
+type Page = 'paper-trading' | 'paper-trading-db' | 'home' | 'strategy-analysis' | 'strategy-comparison' | 'multiple-week-charts' | 'selected-charts'
 // `short` is the label inside its section heading (the section already names the base); `label` stays complete for the breadcrumb.
 type MenuItem = { page: Page; label: string; short?: string; description: string; tag: string; version?: string; section?: string }
 const GROUPS: { id: string; label: string; description: string; items: MenuItem[] }[] = [
   { id: 'strategy', label: '전략', description: '전략을 base별로 묶어 매매 규칙과 성과를 확인합니다.', items: [
     ...STRATEGY_BASES.flatMap((base) => base.variants.map((item) => ({ page: 'strategy-analysis' as Page, label: item.label, short: `${item.multiple}배 청산`,
-      description: base.id === 'base2' ? `평균 체결가×${item.multiple} 익절 · 평균가 손절` : `lot별 매수가×${item.multiple} 익절`,
+      description: base.id === 'base4' ? `15몫 분할매수 평균가×${item.multiple} · 전환매수 따로` : base.id === 'base3' ? `최초+재돌파 평균가×${item.multiple} · 전환매수 따로` : base.id === 'base2' ? `평균 체결가×${item.multiple} 익절 · 평균가 손절` : `lot별 매수가×${item.multiple} 익절`,
       tag: item.version, version: item.version, section: base.name }))),
-    { page: 'strategy-comparison' as Page, label: '전략 비교', description: 'base·base2 동일 기준 비교 · 연도별 성과', tag: '', section: '비교' },
+    { page: 'strategy-comparison' as Page, label: '전략 비교', description: 'base·base2·base3·base4 동일 기준 비교 · 연도별 성과', tag: '', section: '비교' },
   ] },
   { id: 'paper', label: '모의투자', description: '증권사별 시세 연결과 거래 내역을 확인합니다.', items: [
     { page: 'paper-trading', label: '한국투자증권 모의투자', description: '시세 연결 · 주문 · 실제 체결 상태', tag: '' },
@@ -24,6 +25,7 @@ const GROUPS: { id: string; label: string; description: string; items: MenuItem[
   ] },
   { id: 'charts', label: '옵션 차트', description: '배수별 옵션의 가격 흐름을 살펴봅니다.', items: [
     { page: 'multiple-week-charts' as Page, label: '배수별 만기일 차트(갭보정)', description: '만기 전일~당일의 가격 흐름', tag: '' },
+    { page: 'selected-charts' as Page, label: '지정 종목 차트(갭보정)', description: 'base3 · 추가매수 41개·77개 · 초기진입 120선 위 24개·아래 21개', tag: '' },
   ] },
 ]
 
@@ -44,7 +46,7 @@ function readPage(): Page {
   const value = window.location.hash.slice(1).split('?')[0]
   if (value === 'pair-strategy' || value === 'dashboard') return 'strategy-analysis'
   if (value === 'multiple-charts') return 'multiple-week-charts'
-  return ['strategy-analysis', 'strategy-comparison', 'multiple-week-charts', 'paper-trading', 'paper-trading-db'].includes(value) ? value as Page : 'home'
+  return ['strategy-analysis', 'strategy-comparison', 'multiple-week-charts', 'selected-charts', 'paper-trading', 'paper-trading-db'].includes(value) ? value as Page : 'home'
 }
 
 export default function Workspace() {
@@ -108,6 +110,7 @@ export default function Workspace() {
           {page === 'strategy-comparison' && <StrategyComparePage />}
           {(page === 'paper-trading' || page === 'paper-trading-db') && <PaperTradingPage key={page} provider={page === 'paper-trading-db' ? 'db' : 'kis'} />}
           {page === 'multiple-week-charts' && <MultipleChartsPage />}
+          {page === 'selected-charts' && <SelectedChartsPage />}
         </Suspense>
       </main>
     </div>

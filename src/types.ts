@@ -1512,7 +1512,7 @@ export interface StrategyTrade {
   entryCashCost?: number
   realizedPnl?: number | null
   realizedReturnPct?: number | null
-  stopPolicy?: 'NO_PRICE_STOP' | 'P0_0991_FLOOR' | 'AVG_P0_0991'
+  stopPolicy?: 'NO_PRICE_STOP' | 'P0_0991_FLOOR' | 'AVG_P0_0991' | 'REV_DAY_LOW'
   stopPrice?: number | null
   executionContext?: {
     mode: string
@@ -1665,7 +1665,7 @@ export interface StrategyPerformanceMetricsResponse {
 
 export interface StrategyVersionMetadata {
   targetMultiple?: number
-  /** 'base' (S1-v0.x) or 'base2' (S1-v1.x); groups strategies in menus and comparisons. */
+  /** 'base' (S1-v0.x), 'base2' (S1-v1.x), 'base3' (S1-v2.5) or 'base4' (S1-v3.5); groups strategies in menus and comparisons. */
   base?: string
   family: string
   familyLabel: string

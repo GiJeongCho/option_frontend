@@ -1,5 +1,7 @@
-// Strategies are grouped by base: 하프컷 리버스_base (S1-v0.x, lot별 익절) and
-// 하프컷 리버스_base2 (S1-v1.x, 종목 평균가 청산 · backend/new_strategy/12_16).
+// Strategies are grouped by base: 하프컷 리버스_base (S1-v0.x, lot별 익절),
+// 하프컷 리버스_base2 (S1-v1.x, 종목 평균가 청산 · backend/new_strategy/12_16) and
+// 하프컷 리버스_base3 (S1-v2.5, 최초 380 + 재돌파 120 + 전환매수 500 · backend/new_strategy/base3_12_23) and
+// 하프컷 리버스_base4 (S1-v3.5, 기본 500을 15몫 분할매수·전환 추가매수 + 전환매수 500 · backend/new_strategy/base4_transfer_corrected).
 export type StrategyVariant = { version: string; multiple: number; base: string; name: string; label: string }
 export type StrategyBase = { id: string; name: string; summary: string; variants: StrategyVariant[] }
 
@@ -12,6 +14,10 @@ export const STRATEGY_BASES: StrategyBase[] = [
     variants: variants('base', '하프컷 리버스_base', 'S1-v0.', [2, 3, 4, 5, 6]) },
   { id: 'base2', name: '하프컷 리버스_base2', summary: '종목 평균 체결가 기준 익절·손절 · 2~5배',
     variants: variants('base2', '하프컷 리버스_base2', 'S1-v1.', [2, 3, 4, 5]) },
+  { id: 'base3', name: '하프컷 리버스_base3', summary: '최초 매수 380만원 + 같은 종목 재돌파 추가매수 120만원 + 전환매수 500만원 · 5배',
+    variants: variants('base3', '하프컷 리버스_base3', 'S1-v2.', [5]) },
+  { id: 'base4', name: '하프컷 리버스_base4', summary: '기본 500만원 15몫(첫 몫 + 7%씩 하락 분할매수 + 하루 한 번 전환 추가매수) + 전환매수 500만원 · 5배',
+    variants: variants('base4', '하프컷 리버스_base4', 'S1-v3.', [5]) },
 ]
 
 export const ALL_VARIANTS = STRATEGY_BASES.flatMap((base) => base.variants)
